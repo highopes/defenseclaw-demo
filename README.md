@@ -4,7 +4,7 @@
 
 1. 把这台机器上用于开发的旧版 DefenseClaw（0.5.0 源码构建）的运行时**下线**，开发目录和源码原样保留；
 2. 按官方文档安装 **DefenseClaw 最新版 1.0.13**（2026-12-12 发布）；
-3. 准备并彩排了一套约 20 分钟的基础演示：**本地 AI 资产发现** 和 **AI 供应链扫描（技能 / 插件 / MCP 服务器）**。
+3. 准备并彩排了一套约 20 分钟的基础演示：**本地 AI 资产发现** 和 **AI 供应链扫描（技能 / 插件 / MCP 服务器）**。演示以 DefenseClaw 自带的终端界面（TUI）为主画面，另备一套纯命令行版本。
 
 > DefenseClaw 是 Cisco AI Defense 开源的 AI 编码 Agent 防护工具：发现机器上的 AI 资产、扫描技能和 MCP 服务器、在工具调用前做策略判断，并留下审计记录。官网：<https://cisco-ai-defense.github.io/defenseclaw/>
 
@@ -28,20 +28,25 @@
 | --- | --- |
 | [docs/legacy-cleanup.md](docs/legacy-cleanup.md) | 旧版 DefenseClaw 的现状、为什么会干扰新版、怎么下线、怎么还原 |
 | [docs/install.md](docs/install.md) | 最新版的安装步骤、每一步的真实输出、安装后机器上多了什么 |
-| [docs/demo-guide.md](docs/demo-guide.md) | **演示指南**：演示前检查、逐步操作、预期结果和中文话术、问答预案 |
+| [docs/demo-guide.md](docs/demo-guide.md) | **演示指南（TUI 版，推荐）**：双标签页布局、每一步的按键、真实 TUI 画面、中文话术、问答预案 |
+| [docs/demo-guide-cli.md](docs/demo-guide-cli.md) | 演示指南（纯命令行备用版）：屏幕太小或需要纯文本输出时使用 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 常见问题、虚机重启后怎么办、复位、卸载新版、回到旧版 |
 
-## 演示当天：三步开始
+## 演示当天：两个标签页
 
-在 JumpServer 的 Web 终端中打开资产 `Default / 思科 / CSCO-K8S / Splunk-Sec`（root），然后：
+在 JumpServer 资产树中连续点击两次 `Default / 思科 / CSCO-K8S / Splunk-Sec`（root），打开两个标签页：
 
 ```bash
-cd /root/defenseclaw-demo
-bash scripts/04-reset-demo.sh   # 复位：确保从干净状态开始（可重复执行）
-bash scripts/03-demo.sh         # 逐步演示：每条命令先显示，按回车再执行
+# 标签页 ①：给观众看的 TUI（真彩色启动，gateway 未运行时自动启动）
+cd /root/defenseclaw-demo && bash scripts/tui.sh
+
+# 标签页 ②：操作台——先复位，再逐步执行，并提示下一步在 TUI 中按什么键
+cd /root/defenseclaw-demo && bash scripts/04-reset-demo.sh && bash scripts/03-demo-tui.sh
 ```
 
-演示内容、每一步该说什么，见 [docs/demo-guide.md](docs/demo-guide.md)。
+![DefenseClaw TUI：发现本地模型](docs/images/tui/03-ai-discovery-model.svg)
+
+演示内容、每一步的按键和话术，见 [docs/demo-guide.md](docs/demo-guide.md)。
 
 ## 仓库结构
 
@@ -51,12 +56,16 @@ bash scripts/03-demo.sh         # 逐步演示：每条命令先显示，按回�
 ├── docs/
 │   ├── legacy-cleanup.md            旧版下线
 │   ├── install.md                   安装最新版
-│   ├── demo-guide.md                演示指南与话术
-│   └── troubleshooting.md           运维与排错
+│   ├── demo-guide.md                演示指南（TUI 版，推荐）
+│   ├── demo-guide-cli.md            演示指南（纯命令行备用版）
+│   ├── troubleshooting.md           运维与排错
+│   └── images/tui/                  在 Splunk-Sec 上实际抓取的 TUI 画面（SVG）
 ├── scripts/                         在 Splunk-Sec 上以 root 执行
 │   ├── 01-retire-legacy-defenseclaw.sh   下线旧版运行时（只搬走、不删除，可重复执行）
 │   ├── 02-install-defenseclaw.sh         安装 / 升级 / 修复最新版并开启 AI 发现（可重复执行）
-│   ├── 03-demo.sh                        演示脚本（交互式；DEMO_AUTO=1 为不停顿彩排）
+│   ├── tui.sh                            以真彩色打开 TUI（演示标签页 ①）
+│   ├── 03-demo-tui.sh                    TUI 版演示的操作台（标签页 ②；DEMO_AUTO=1 为不停顿彩排）
+│   ├── 03-demo-cli.sh                    纯命令行版演示（备用；DEMO_AUTO=1 为不停顿彩排）
 │   └── 04-reset-demo.sh                  把演示环境复位到演示前
 └── demo-assets/                     演示素材（全部是专门构造的、无害的样本）
     ├── skills/weekly-report/        正常技能
@@ -85,4 +94,5 @@ bash scripts/03-demo.sh         # 逐步演示：每条命令先显示，按回�
 - AI Discovery：<https://cisco-ai-defense.github.io/defenseclaw/docs/ai-discovery/>
 - 扫描与准入（Scanning and admission）：<https://cisco-ai-defense.github.io/defenseclaw/docs/scanning/>
 - 卸载：<https://cisco-ai-defense.github.io/defenseclaw/docs/get-started/uninstall/>
+- 终端界面（TUI）：<https://cisco-ai-defense.github.io/defenseclaw/docs/tui/>
 - 发布页（1.0.13）：<https://github.com/cisco-ai-defense/defenseclaw/releases/tag/1.0.13>

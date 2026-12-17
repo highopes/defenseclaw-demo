@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# DefenseClaw 基础演示：AI 资产发现 + AI 供应链扫描（在 Splunk-Sec 上以 root 运行）
+# DefenseClaw 基础演示（纯命令行备用版）：AI 资产发现 + AI 供应链扫描（在 Splunk-Sec 上以 root 运行）
+# 推荐的演示方式是 TUI 版：scripts/tui.sh + scripts/03-demo-tui.sh；本脚本适合窗口太小或需要录制纯文本输出时使用。
 #
 # 用法：
-#   bash scripts/03-demo.sh               交互式：每条命令显示后按回车执行
-#   bash scripts/03-demo.sh 3             从第 3 节开始（1 安装与健康 / 2 AI 资产发现 / 3 技能供应链 / 4 MCP 供应链）
-#   DEMO_AUTO=1 bash scripts/03-demo.sh   彩排：不停顿，一次跑完
+#   bash scripts/03-demo-cli.sh               交互式：每条命令显示后按回车执行
+#   bash scripts/03-demo-cli.sh 3             从第 3 节开始（1 安装与健康 / 2 AI 资产发现 / 3 技能供应链 / 4 MCP 供应链）
+#   DEMO_AUTO=1 bash scripts/03-demo-cli.sh   彩排：不停顿，一次跑完
 #
 # 演示结束后执行 bash scripts/04-reset-demo.sh 恢复到演示前状态。
 set -uo pipefail
@@ -71,7 +72,7 @@ if (( START <= 2 )); then
     if [[ "${AUTO}" != 1 ]]; then
         say "可选：打开终端界面，按 V 查看 AI Discovery 面板，按 2 查看告警，按 q 退出"
         read -r -p "   现在打开 defenseclaw tui 吗？[y/N] " ans </dev/tty || ans=n
-        [[ "${ans}" =~ ^[Yy]$ ]] && defenseclaw tui
+        [[ "${ans}" =~ ^[Yy]$ ]] && bash "${DEMO_DIR}/scripts/tui.sh"
     fi
 fi
 

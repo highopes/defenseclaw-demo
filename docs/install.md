@@ -124,6 +124,14 @@ defenseclaw status
   Model routing: disabled
 ```
 
+### 打开终端界面（TUI）
+
+```bash
+bash /root/defenseclaw-demo/scripts/tui.sh     # 等价于 COLORTERM=truecolor defenseclaw tui；q 退出
+```
+
+TUI 把 gateway 状态、告警、技能 / MCP / 插件、AI 发现、审计等放在一个全屏仪表盘里，演示时以它为主画面，见 [演示指南](demo-guide.md)。
+
 ### 一键脚本
 
 以上三步已写成 [`scripts/02-install-defenseclaw.sh`](../scripts/02-install-defenseclaw.sh)。它**可以重复执行**：已安装时安装器会就地升级 / 修复、保留配置、跳过 quickstart（已实测，日志 `logs/05-reinstall-idempotency.log`）。以后有新版本时，同样执行它即可升级。
@@ -145,7 +153,7 @@ cd /root/defenseclaw-demo && bash scripts/02-install-defenseclaw.sh
 
 ## 4. 注意事项
 
-- **虚机重启后 gateway 不会自动启动**（官方的按用户安装没有系统服务；Agent 钩子会在下一次调用时拉起它）。演示前执行 `defenseclaw status`，如果 Sidecar 不是 running，执行 `defenseclaw-gateway start`。`scripts/03-demo.sh` 开头会自动检查并启动。
+- **虚机重启后 gateway 不会自动启动**（官方的按用户安装没有系统服务；Agent 钩子会在下一次调用时拉起它）。演示前执行 `defenseclaw status`，如果 Sidecar 不是 running，执行 `defenseclaw-gateway start`。`scripts/tui.sh`、`scripts/03-demo-tui.sh`、`scripts/03-demo-cli.sh` 开头都会自动检查并启动。
 - 新开的 shell 才会带上正确的 PATH（`~/.local/bin`）。如果提示 `defenseclaw: command not found`，新开一个终端或执行 `export PATH="$HOME/.local/bin:$PATH"`。
 - 虚机上没有 cosign，所以安装器只按 `checksums.txt` 校验下载文件（输出中已注明），没有额外的签名校验。
 - 本次没有改动：拦截模式、LLM 判定器、Model Routing、OTLP / Splunk 导出。需要时参考官方文档逐项开启。

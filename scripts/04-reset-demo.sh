@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 把演示环境恢复到“演示开始前”的状态（可重复执行）。
-# 只清理 03-demo.sh 产生的演示素材，不改动 DefenseClaw 的安装与其他配置（AI 发现保持开启）。
+# 只清理 03-demo-tui.sh / 03-demo-cli.sh 产生的演示素材，不改动 DefenseClaw 的安装与其他配置（AI 发现保持开启）。
 set -uo pipefail
 
 DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,7 +14,7 @@ defenseclaw skill unblock env-helper >/dev/null 2>&1 || true
 rm -rf "${QUARANTINE}/env-helper"
 
 echo "==> 移除演示 MCP 服务器"
-for s in weather-safe weather-poisoned; do
+for s in weather-safe weather-poisoned weather-poisoned-v2; do
     defenseclaw mcp unset "${s}" >/dev/null 2>&1 || true
     defenseclaw mcp unblock "${s}" >/dev/null 2>&1 || true
 done
