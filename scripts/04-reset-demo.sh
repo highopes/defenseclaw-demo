@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # 把演示环境恢复到“演示开始前”的状态（可重复执行）。
-# 只清理 03-demo-tui.sh / 03-demo-cli.sh 产生的演示素材，不改动 DefenseClaw 的安装与其他配置（AI 发现保持开启）。
+# 只清理 quick-demo.sh / 03-demo-tui.sh / 03-demo-cli.sh 产生的演示素材，不改动 DefenseClaw 的安装与其他配置（AI 发现保持开启）。
 set -uo pipefail
 
 DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CODEX_SKILLS="${CODEX_HOME:-${HOME}/.codex}/skills"
 QUARANTINE="${HOME}/.defenseclaw/quarantine/skills/codex"
 MODEL="${HOME}/.cache/llama.cpp/defenseclaw-demo-tiny.Q4_K_M.gguf"
+
+tmux -L dcquick kill-server 2>/dev/null || true   # quick-demo.sh 的演示画面
 
 echo "==> 移除演示技能（Codex 技能目录与隔离区中的副本），解除拦截"
 rm -rf "${CODEX_SKILLS}/weekly-report" "${CODEX_SKILLS}/env-helper"

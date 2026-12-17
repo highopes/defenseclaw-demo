@@ -22,6 +22,7 @@ defenseclaw-gateway status          # gateway 各子系统健康状况
 | `defenseclaw: command not found` | 当前 shell 的 PATH 里没有 `~/.local/bin`。新开一个终端，或执行 `export PATH="$HOME/.local/bin:$PATH"` |
 | `python3` 指向了 `~/.defenseclaw/.venv/bin/python3` 或报“没有那个文件” | 这是旧版开发环境留在当前 shell 中的 PATH（`~/.bashrc` 已修正）。新开终端即可 |
 | 表格被截断、显示成 `…` | 终端太窄。最大化浏览器窗口、缩小页面，或在命令前加 `COLUMNS=200`；TUI 会按窗口大小自动调整列 |
+| 快速演示画面错乱、卡住或按键无反应 | 字幕第 4 行出现“⏎”后才接受回车；仍无反应时 `Ctrl+B` 再按 `d` 退出，或执行 `tmux -L dcquick kill-server`，然后重新运行 `bash scripts/quick-demo.sh`（约 20 秒）。详见 [快速演示的意外预案](quick-demo.md#意外预案) |
 | TUI 颜色发灰、只有 16 色 | 直接运行了 `defenseclaw tui`。JumpServer 的 `TERM=xterm` 没有声明真彩色，请用 `bash scripts/tui.sh`（设置 `COLORTERM=truecolor`）启动 |
 | TUI 画面太小 / 被截断 | 浏览器缩放 100%、窗口最大化，JumpServer 菜单 **View → Full screen**；TUI 最低需要 80×24，建议 130×30 以上 |
 | TUI 中 AI Discovery 没有显示刚放入的模型 | 面板显示的是上次加载的数据。在该面板按 `s` 立即扫描（或按 `r` 刷新）；Skills、Alerts 等面板会自动刷新 |
@@ -40,7 +41,7 @@ defenseclaw-gateway status          # gateway 各子系统健康状况
 bash /root/defenseclaw-demo/scripts/04-reset-demo.sh
 ```
 
-它只清理演示素材：Codex 技能目录与隔离区中的 `weekly-report` / `env-helper`、演示 MCP 服务器（含 TUI 中阻止的和进阶步骤添加的 `weather-poisoned-v2`）、演示模型文件、演示相关的告警，并把 MCP 准入策略恢复为默认值。DefenseClaw 的安装、Codex 的接入、AI 发现的开启状态都保持不变。技能会以 `removed` 状态留在扫描历史中，这是正常的。
+它会先关闭快速演示的画面（`tmux -L dcquick`），再清理演示素材：Codex 技能目录与隔离区中的 `weekly-report` / `env-helper`、演示 MCP 服务器（含 TUI 中阻止的和进阶步骤添加的 `weather-poisoned-v2`）、演示模型文件、演示相关的告警，并把 MCP 准入策略恢复为默认值。DefenseClaw 的安装、Codex 的接入、AI 发现的开启状态都保持不变。技能会以 `removed` 状态留在扫描历史中，这是正常的。
 
 ## 升级到以后的新版本
 

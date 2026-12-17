@@ -1,6 +1,6 @@
 # 演示指南（TUI 版）：本地 AI 资产发现 + AI 供应链扫描
 
-[← 返回 README](../README.md) · 前置：[安装](install.md) · 备用：[纯命令行版](demo-guide-cli.md)
+[← 返回 README](../README.md) · 前置：[安装](install.md) · 备用：[纯命令行版](demo-guide-cli.md) · 只有 5 分钟：[快速演示](quick-demo.md)
 
 - **时长**：约 20 分钟（5 节），另留 5~10 分钟问答
 - **机器**：Splunk-Sec（Ubuntu 24.04，root），通过 JumpServer Web 终端操作

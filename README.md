@@ -4,7 +4,9 @@
 
 1. 把这台机器上用于开发的旧版 DefenseClaw（0.5.0 源码构建）的运行时**下线**，开发目录和源码原样保留；
 2. 按官方文档安装 **DefenseClaw 最新版 1.0.13**（2026-12-12 发布）；
-3. 准备并彩排了一套约 20 分钟的基础演示：**本地 AI 资产发现** 和 **AI 供应链扫描（技能 / 插件 / MCP 服务器）**。演示以 DefenseClaw 自带的终端界面（TUI）为主画面，另备一套纯命令行版本。
+3. 准备并彩排了两套演示，内容都是 **本地 AI 资产发现** 和 **AI 供应链扫描（技能 / 插件 / MCP 服务器）**，都以 DefenseClaw 自带的终端界面（TUI）为主画面：
+   - **快速演示（3~5 分钟）**：给时间有限的技术决策者，一个屏幕、全程只按回车；
+   - **完整演示（约 20 分钟）**：给安全和平台团队，逐个面板讲解（另备纯命令行版本）。
 
 > DefenseClaw 是 Cisco AI Defense 开源的 AI 编码 Agent 防护工具：发现机器上的 AI 资产、扫描技能和 MCP 服务器、在工具调用前做策略判断，并留下审计记录。官网：<https://cisco-ai-defense.github.io/defenseclaw/>
 
@@ -28,11 +30,26 @@
 | --- | --- |
 | [docs/legacy-cleanup.md](docs/legacy-cleanup.md) | 旧版 DefenseClaw 的现状、为什么会干扰新版、怎么下线、怎么还原 |
 | [docs/install.md](docs/install.md) | 最新版的安装步骤、每一步的真实输出、安装后机器上多了什么 |
-| [docs/demo-guide.md](docs/demo-guide.md) | **演示指南（TUI 版，推荐）**：双标签页布局、每一步的按键、真实 TUI 画面、中文话术、问答预案 |
+| [docs/quick-demo.md](docs/quick-demo.md) | **快速演示（3~5 分钟）**：面向技术决策者的设计思路、准备步骤、时间轴、逐字稿、意外预案、常见问题 |
+| [docs/demo-guide.md](docs/demo-guide.md) | **完整演示指南（TUI 版，约 20 分钟）**：双标签页布局、每一步的按键、真实 TUI 画面、中文话术、问答预案 |
 | [docs/demo-guide-cli.md](docs/demo-guide-cli.md) | 演示指南（纯命令行备用版）：屏幕太小或需要纯文本输出时使用 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 常见问题、虚机重启后怎么办、复位、卸载新版、回到旧版 |
 
-## 演示当天：两个标签页
+## 演示当天
+
+### 快速演示（3~5 分钟）：一个终端，只按回车
+
+浏览器缩放 100%（`Cmd+0` / `Ctrl+0`），JumpServer 菜单 **View → Full screen**，然后在 `Splunk-Sec` 终端中：
+
+```bash
+cd /root/defenseclaw-demo && bash scripts/quick-demo.sh     # 约 20 秒准备，停在“准备就绪”，观众到场后按回车
+```
+
+![快速演示：上方 TUI，下方字幕](docs/images/quick/03-skill.svg)
+
+时间轴和逐字稿见 [docs/quick-demo.md](docs/quick-demo.md)。
+
+### 完整演示（约 20 分钟）：两个标签页
 
 在 JumpServer 资产树中连续点击两次 `Default / 思科 / CSCO-K8S / Splunk-Sec`（root），打开两个标签页：
 
@@ -44,8 +61,6 @@ cd /root/defenseclaw-demo && bash scripts/tui.sh
 cd /root/defenseclaw-demo && bash scripts/04-reset-demo.sh && bash scripts/03-demo-tui.sh
 ```
 
-![DefenseClaw TUI：发现本地模型](docs/images/tui/03-ai-discovery-model.svg)
-
 演示内容、每一步的按键和话术，见 [docs/demo-guide.md](docs/demo-guide.md)。
 
 ## 仓库结构
@@ -56,13 +71,15 @@ cd /root/defenseclaw-demo && bash scripts/04-reset-demo.sh && bash scripts/03-de
 ├── docs/
 │   ├── legacy-cleanup.md            旧版下线
 │   ├── install.md                   安装最新版
-│   ├── demo-guide.md                演示指南（TUI 版，推荐）
+│   ├── quick-demo.md                快速演示（3~5 分钟，面向技术决策者）
+│   ├── demo-guide.md                完整演示指南（TUI 版，约 20 分钟）
 │   ├── demo-guide-cli.md            演示指南（纯命令行备用版）
 │   ├── troubleshooting.md           运维与排错
-│   └── images/tui/                  在 Splunk-Sec 上实际抓取的 TUI 画面（SVG）
+│   └── images/                      在 Splunk-Sec 上实际抓取的画面（tui/ 完整演示，quick/ 快速演示）
 ├── scripts/                         在 Splunk-Sec 上以 root 执行
 │   ├── 01-retire-legacy-defenseclaw.sh   下线旧版运行时（只搬走、不删除，可重复执行）
 │   ├── 02-install-defenseclaw.sh         安装 / 升级 / 修复最新版并开启 AI 发现（可重复执行）
+│   ├── quick-demo.sh                     快速演示：上方 TUI + 下方字幕，只按回车（DEMO_AUTO=1 为自动播放）
 │   ├── tui.sh                            以真彩色打开 TUI（演示标签页 ①）
 │   ├── 03-demo-tui.sh                    TUI 版演示的操作台（标签页 ②；DEMO_AUTO=1 为不停顿彩排）
 │   ├── 03-demo-cli.sh                    纯命令行版演示（备用；DEMO_AUTO=1 为不停顿彩排）
