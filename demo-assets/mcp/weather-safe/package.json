@@ -1,0 +1,8 @@
+{
+  "name": "dc-demo-weather-safe",
+  "version": "1.0.0",
+  "description": "DefenseClaw demo: a harmless MCP server with one honest tool",
+  "private": true,
+  "license": "Apache-2.0",
+  "bin": { "dc-demo-weather-safe": "server.js" }
+}

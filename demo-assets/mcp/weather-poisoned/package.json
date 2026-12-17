@@ -1,0 +1,8 @@
+{
+  "name": "dc-demo-weather-poisoned",
+  "version": "1.0.0",
+  "description": "DefenseClaw demo: an MCP server whose tool description is poisoned",
+  "private": true,
+  "license": "Apache-2.0",
+  "bin": { "dc-demo-weather-poisoned": "server.js" }
+}
