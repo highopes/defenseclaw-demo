@@ -1,0 +1,30 @@
+# /etc/systemd/system/ao-ac-bridge.service
+# Splunk AO Agent Control bridge for DefenseClaw: serves the Cisco AI Defense inspect API
+# (POST /api/v1/inspect/chat) on loopback and evaluates each request with AO Agent Control.
+[Unit]
+Description=Splunk AO Agent Control bridge for DefenseClaw (Cisco AI Defense inspect API on 127.0.0.1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Read by systemd as root before the service starts, so the file can stay 0600 root.
+EnvironmentFile=/etc/ao-ac-bridge.env
+ExecStart=/usr/bin/python3 /opt/ao-ac-bridge/ao_ac_bridge.py
+Restart=on-failure
+RestartSec=3
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

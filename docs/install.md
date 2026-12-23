@@ -1,8 +1,8 @@
-# 安装 DefenseClaw 最新版（1.0.13）
+# 安装 DefenseClaw 最新版（1.0.13，后升级到 1.0.14）
 
 [← 返回 README](../README.md) · 上一步：[旧版下线](legacy-cleanup.md)
 
-本页记录 2026-12-17 在 Splunk-Sec 上的实际安装过程。所有命令都来自官方文档：
+本页记录 2026-12-17 在 Splunk-Sec 上的实际安装过程，以及 2026-12-23 [升级到 1.0.14](#升级到-1014) 的过程。所有命令都来自官方文档：
 [Quickstart](https://cisco-ai-defense.github.io/defenseclaw/docs/get-started/quickstart/)、
 [AI Discovery](https://cisco-ai-defense.github.io/defenseclaw/docs/ai-discovery/)。
 
@@ -156,6 +156,51 @@ cd /root/defenseclaw-demo && bash scripts/02-install-defenseclaw.sh
 - **虚机重启后 gateway 不会自动启动**（官方的按用户安装没有系统服务；Agent 钩子会在下一次调用时拉起它）。演示前执行 `defenseclaw status`，如果 Sidecar 不是 running，执行 `defenseclaw-gateway start`。`scripts/tui.sh`、`scripts/03-demo-tui.sh`、`scripts/03-demo-cli.sh` 开头都会自动检查并启动。
 - 新开的 shell 才会带上正确的 PATH（`~/.local/bin`）。如果提示 `defenseclaw: command not found`，新开一个终端或执行 `export PATH="$HOME/.local/bin:$PATH"`。
 - 虚机上没有 cosign，所以安装器只按 `checksums.txt` 校验下载文件（输出中已注明），没有额外的签名校验。
-- 本次没有改动：拦截模式、LLM 判定器、Model Routing、OTLP / Splunk 导出。需要时参考官方文档逐项开启。
+- 本次没有改动：拦截模式、LLM 判定器、Model Routing、OTLP / Splunk 导出。需要时参考官方文档逐项开启。（2026-12-23 起已接入 Splunk AO，见 [splunk-ao-integration.md](splunk-ao-integration.md)。）
+
+## 升级到 1.0.14
+
+2026-12-23 接入 Splunk AO 之前，把 DefenseClaw 从 1.0.13 升级到了 1.0.14（2026-12-22 发布）。Galileo 目标在 1.0.13 中已经可用，升级是为了演示 1.0.14 新增的 Emergency Stop（Preview）。
+
+先备份配置和密钥文件，再执行同一个安装脚本（已安装时，安装器会就地升级并保留配置）：
+
+```bash
+cp -p ~/.defenseclaw/config.yaml ~/.defenseclaw/config.yaml.bak-20261223
+cp -p ~/.defenseclaw/.env ~/.defenseclaw/.env.bak-20261223
+cd /root/defenseclaw-demo && bash scripts/02-install-defenseclaw.sh
+```
+
+实际输出（节选，约 1~2 分钟，日志 `logs/70-upgrade-1.0.14.log`）：
+
+```text
+─── Preparing DefenseClaw 1.0.14 (linux/amd64)
+  ▸ Installed: 1.0.13
+  ✓ Assets match checksums.txt
+  OK Configuration is current (config_version 9).
+  ✓ DefenseClaw 1.0.14 is staged and checked
+  ▸ Stopping the gateway
+Hook fail modes closed for the install until the gateway starts: codex
+  ▸ Installing DefenseClaw 1.0.14
+  ▸ Migrating config and data
+  ▸ Starting the gateway
+  Health: watcher:ok, guardrail:ok, api:ok, telemetry:ok
+  ✓ Installed DefenseClaw 1.0.14
+  ! Skipped --quickstart: DefenseClaw is already configured. To run it now: defenseclaw quickstart --connector codex
+  Upgraded from 1.0.13. Undo with: defenseclaw rollback
+  ! Restart the DefenseClaw TUI and any other open DefenseClaw commands; they still run 1.0.13
+```
+
+升级期间 Codex 的 hook 暂时切到 fail closed，gateway 启动后自动恢复。
+
+校验：
+
+| 检查 | 结果 |
+| --- | --- |
+| `defenseclaw version` | cli 与 gateway 均为 1.0.14，`OK All components in sync.` |
+| `defenseclaw doctor` | 刚升级完为 49 passed / 1 warning / 14 skipped；几分钟后 Retention controller 一项就绪，变为 **50 passed, 1 warning, 14 skipped**，与升级前逐项一致 |
+| `config.yaml` | 升级前后字节一致（`cmp` 与备份比较） |
+| `defenseclaw status` | Codex mode=observe RUNNING；Model routing disabled |
+
+1.0.14 新增了 `defenseclaw emergency-stop`（子命令 `engage`、`status`、`events`、`list`、`release`、`resync`），用法见 [splunk-ao-integration.md 的 7.4](splunk-ao-integration.md#74-emergency-stop1014-preview)。出问题时可以用 `defenseclaw rollback` 回到 1.0.13。
 
 下一步：[演示指南 →](demo-guide.md)
