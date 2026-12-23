@@ -708,7 +708,7 @@ execute_tool Bash（第 2 次）             outcome=completed（事后检测不
 
 `rule_id` 是 DefenseClaw 对未知规则名做的哈希。要知道具体是哪个控制，用 `defenseclaw alerts --show <序号>` 或 `alerts --json` 查看 `Rule:` 字段中 `AO:` 后面的名字。拦截原因在 hook 响应和 span 输出中会被清洗成 `<redacted len=… sha=…>`。
 
-**耗时**（桥接日志，共 25 次评估）：
+**耗时一：桥接内的 AO 评估**（桥接日志，共 25 次评估；“次数”即样本数）：
 
 | 类型 | 次数 | 桥接内耗时 |
 | --- | --- | --- |
@@ -716,6 +716,50 @@ execute_tool Bash（第 2 次）             outcome=completed（事后检测不
 | 消息放行 | 9 | 14–109 ms（109 ms 为首个请求，含注册与换令牌） |
 | 工具调用（regex 控制）判定拦截 | 2 | 16–17 ms |
 | 工具调用放行 | 3 | 14–16 ms |
+
+**耗时二：方案 A 与方案 B 串行执行，总耗时相加。**
+
+DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook 事件都按固定顺序处理：先跑本地规则（方案 A）；拿到本地结果后，才同步调用 AI Defense 通道（即桥接 → AO，方案 B）；最后按“最严者胜”合并两边的结论。两者之间没有并发，AI Defense 的请求也不会提前发出。即使本地规则已经判定拦截，也照样会调用 AI Defense，不会短路。所以一次 hook 的耗时约等于方案 A 加上方案 B，而不是取两者中较慢的那个。
+
+实测数据来自 DefenseClaw 审计日志（`defenseclaw audit export`）。每条 `connector-hook` 记录都有 `elapsed_ms`，计时从 gateway 收到这次 hook 请求开始，到给出答复为止，只是 DefenseClaw 的判断时间：
+
+- PreToolUse 发生在工具执行之前，PostToolUse 只处理已经返回的结果，所以 `elapsed_ms` 不包含工具本身的执行时间；
+- 也不包含 Codex 一侧 hook 脚本和 curl 的开销。
+
+下表按启用方案 B 的时间点（桥接收到第一个请求）分为两组。**n 是该组的 hook 事件数（样本数）**：
+
+| hook 事件 | 只有方案 A：中位数（n，范围） | 方案 A + B：中位数（n，范围） | 增量 | 方案 B 用到的 AO 控制 |
+| --- | --- | --- | --- | --- |
+| UserPromptSubmit（提示词） | 放行 8 ms（22，5–30）；拦截 10 ms（4，9–12） | 放行 88 ms（7，9–176）；拦截 102 ms（2，87–118） | 约 +80 ms | Luna |
+| PostToolUse（工具结果） | 放行 14 ms（15，11–19） | 放行 87 ms（3，36–94）；拦截 97 ms（1） | 约 +75 ms | Luna |
+| PreToolUse：Bash | 168 ms（10，160–198） | 188 ms（4，179–190） | 约 +20 ms | regex |
+| PreToolUse：其他工具（apply_patch、MCP、spawn / wait_agent） | 7–10 ms（5） | 未测 | — | — |
+
+- 最能说明串行的是 Bash 这一行。本地判断约 168 ms，AO 的 regex 评估只要约 15 ms。如果两者并行，总耗时应该仍是约 168 ms；实测约 188 ms，正好是两者之和再加上桥接的开销。
+- 被拦截的 Bash 调用没有执行记录，审计中取不到工具名，所以没有计入上表；它们的耗时为 162–192 ms，与 Bash 一致。
+- A + B 组的样本较少，其中包括首次请求（需要注册 Agent 并换令牌），以及桥接停止时的那一次（连接被立即拒绝，9 ms）。
+- 一轮对话会依次触发多个 hook：提示词一次，每个工具调用前后各一次。整轮多出的时间是每个 hook 增量的累加。
+
+**方案 A 判断的是什么，为什么 Bash 要约 160 ms：**
+
+- 方案 A **不使用任何 AI 模型**。DefenseClaw 的 LLM judge 没有启用：`doctor` 显示 `Detection [codex] strategy=regex_judge; judge disabled (regex and Cisco AI Defense lanes only)`，`guardrail status` 中 Codex 的检测方式为 `regex_only`。
+- 判断全部来自本地静态规则。默认规则包共 292 条（启用 288 条），分 7 类：命令 156、信任利用 30、敏感路径 29、密钥 27、企业数据 19、C2 18、认知文件 13。每条规则是一个正则，或者一个作用在结构化事实上的 CEL 表达式，例如 7.2 节演示规则中的 `f.commands.exists(c, 'defenseclaw-demo-marker' in c.argv)`。
+- 提示词和工具结果：对文本跑规则，耗时在个位数到十几毫秒。
+- 工具调用：
+  - 对工具名和参数跑规则；
+  - 写文件类工具同时跑 CodeGuard 静态代码扫描（与规则匹配并行）；
+  - 另有 MCP 和技能的资产准入判断；
+  - shell 命令还要先经过一个专门的分析步骤（源码 `inspectSandboxShellToolPolicyCtx`），把命令解析成结构化事实（各条命令及其参数、涉及的路径、写入目标等），规则再基于这些事实做判断。
+- **Bash 为什么慢**：
+  - 审计中同一次调用的规则扫描记录（`scan` 行，scanner 为 `hook-rules`，字段 `defenseclaw.scan.duration_ms`）只有 2–38 ms（中位数 6.5 ms），而 hook 总耗时是 160–198 ms。同样的流程下，非 shell 工具只要 7–10 ms。可见多出的约 150 ms 来自 shell 命令专属的分析步骤，与规则匹配无关。
+  - 这部分耗时与命令复杂度基本无关（一条 `echo` 和三条命令都落在这个范围），更像是每次 shell 调用的固定开销。
+  - 审计里没有更细的分段计时，本次也没有做 profiling，所以没有确定具体是哪一步占用了这些时间。
+  - 启用方案 B 后，Bash 的 `scan` 计时升到 20–28 ms，增量与 AO 的 regex 评估时间相当，看起来这项计时也包含了 AI Defense 那段调用。那约 150 ms 的固定开销没有变化。
+
+**最坏情况：**
+
+- AO 卡住时：DefenseClaw 对一次 AI Defense 调用的总预算是 `cisco_ai_defense.timeout_ms`（3000 ms）。超时、网络错误、非 200 响应都**不重试**，直接视为没有结论（失败放行）。只有 400 / 422（改用文本格式重发）和 401（刷新凭据后重发）会重试，而且共用这 3 秒预算。桥接对 AO 的超时是 2 秒，到时返回 502。所以每个 hook 事件最多多等约 2–3 秒。
+- 桥接没有运行时：连接被立即拒绝，几乎不增加时间（实测 9 ms），但方案 B 这时不生效，见 8.5 节。
 
 ### 8.5 失败行为
 
