@@ -532,7 +532,7 @@ COLUMNS=200 defenseclaw guardrail status | grep Codex      # Codex codex enabled
 
 ### 8.1 原理
 
-开源 DefenseClaw 有一条 **Cisco AI Defense 远程检测通道**，端点地址可以配置。开启后，Codex 的 UserPromptSubmit（提示词）、PreToolUse（工具调用）、PostToolUse（工具结果）都会以 AI Defense v1 协议发到 `<endpoint>/api/v1/inspect/chat`。桥接 [`bridge/ao-agent-control/ao_ac_bridge.py`](../bridge/ao-agent-control/ao_ac_bridge.py) 冒充这个端点，把内容交给 AO Agent Control 评估，再把结果转回 AI Defense 的判定格式。以下行为均来自 DefenseClaw 源码 tag 1.0.14 的核实：
+开源 DefenseClaw 早就有一条 **Cisco AI Defense 远程检测通道**（与 Splunk AO 无关，见本节末尾），端点地址可以配置。开启后，Codex 的 UserPromptSubmit（提示词）、PreToolUse（工具调用）、PostToolUse（工具结果）都会以 AI Defense v1 协议发到 `<endpoint>/api/v1/inspect/chat`。桥接 [`bridge/ao-agent-control/ao_ac_bridge.py`](../bridge/ao-agent-control/ao_ac_bridge.py) 冒充这个端点，把内容交给 AO Agent Control 评估，再把结果转回 AI Defense 的判定格式。以下行为均来自 DefenseClaw 源码 tag 1.0.14 的核实：
 
 | DefenseClaw 发来的请求 | 桥接发给 AO 的步骤 | AO 结果 → 桥接返回 → DefenseClaw 的处理 |
 | --- | --- | --- |
@@ -544,6 +544,21 @@ COLUMNS=200 defenseclaw guardrail status | grep Codex      # Codex codex enabled
 AO 侧的调用流程是：启动时 `POST /agents/initAgent` 注册 Agent `defenseclaw-codex-splunk-sec` 及其两个步骤 → `POST /auth/runtime-token-exchange` 换运行时令牌（约 5 分钟有效，桥接在到期前 60 秒刷新）→ 每个请求调用一次 `POST /evaluation`。经 AO 入口访问时，请求头是 `Splunk-AO-API-Key`。
 
 桥接的日志只记请求 ID、步骤类型、工具名、结果、控制名和耗时，不记录提示词、参数和 Key。
+
+**方案 B 不是官方的 “AI Defense + Splunk AO” 集成。** DefenseClaw 1.0.14 另有一套官方集成（托管版），两者容易混淆：
+
+| | 方案 B 冒充的（开源 v1 检测通道） | 官方托管版 AI Defense + Splunk AO |
+| --- | --- | --- |
+| 部署前提 | 开源 DefenseClaw，按用户安装即可 | Cisco Secure Client 托管部署 + Cisco AI Defense 2.0 云 |
+| 检测协议 | v1 `POST /api/v1/inspect/chat` | Agent Inspect **v2**（只在托管模式下启用，源码 `internal/gateway/cisco_inspect_agent.go`） |
+| 端点约束 | 不校验，`http://127.0.0.1` 也可以 | 需要 `env_config.json` 中的 `cisco_ai_defense_otel_proxy_endpoint`、CMID 凭据，远端必须是 `.cisco.com` |
+| 谁做决定 | 经桥接，由 **AO Agent Control 的 Controls** 决定 | **AI Defense 云**决定 |
+| AO 中能看到什么 | DefenseClaw span 上的 `defenseclaw.guardrail.*` 元数据 | DefenseClaw 把 AI Defense 的决定投影成 AO 原生的 `agent_control.*` 控制 span（`galileo.span.kind=control`，源码 `internal/observability/destinations/otlp/managed_ao_traces.go`） |
+
+- 这条 v1 检测通道比 Splunk AO 的任何集成都早。上游提交历史中，AI Defense 检测客户端 `cisco_inspect.go` 最早见于 2026-03-28 的提交 [`6ee3512`](https://github.com/cisco-ai-defense/defenseclaw/commit/6ee3512bc31a32ac1ad58e53f39f8e739b902040)（“Replace LiteLLM proxy with built-in Go guardrail proxy”），开源 Galileo 导出见于 2026-06-29（[上游 PR #403](https://github.com/cisco-ai-defense/defenseclaw/pull/403)），托管版的 Agent Inspect v2 和 AO trace 导出见于 2026-12-17、12-18（[上游 PR #1571](https://github.com/cisco-ai-defense/defenseclaw/pull/1571)、[上游 PR #1575](https://github.com/cisco-ai-defense/defenseclaw/pull/1575)，随 1.0.14 发布）。
+- 两者解决的问题不同：官方集成让 AO **展示** AI Defense 云做出的决定；方案 B 让 AO 控制台中的 Controls **做出**决定。
+- 冒充托管版的 v2 接口行不通：开源按用户安装下，DefenseClaw 不会走那条路径，而且远端必须是 `.cisco.com`。
+- 方案 B 与 trace 采集互相独立：AO 中的会话和 span 来自开源的 Galileo OTLP 目标（第 5 节），桥接本身不往 AO 写 span。
 
 ### 8.2 部署桥接
 
