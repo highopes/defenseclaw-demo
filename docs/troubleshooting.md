@@ -17,7 +17,7 @@ systemctl is-active ao-ac-bridge    # 方案 B 桥接服务：active
 
 日志位置：gateway `/root/.defenseclaw/gateway.log`，watchdog `/root/.defenseclaw/watchdog.log`，桥接 `journalctl -u ao-ac-bridge`；安装和彩排日志在 `/root/defenseclaw-demo/logs/`。
 
-Splunk AO 接入相关的问题（证书、私网、路径、401、桥接出错与拒绝的区别等）见 [splunk-ao-integration.md 的排错一节](splunk-ao-integration.md#9-排错)。
+Splunk AO 接入相关的问题（证书、私网、路径、401、桥接出错与拒绝的区别等）见 [splunk-ao-integration.md 的排错一节](splunk-ao-integration.md#10-排错)。
 
 ## 常见问题
 
@@ -27,7 +27,7 @@ Splunk AO 接入相关的问题（证书、私网、路径、401、桥接出错�
 | Codex 报 `Failed to refresh token: Your access token could not be refreshed. Please log out and sign in again.` | Codex 的 ChatGPT 登录过期（hook 仍然正常，只是模型请求返回 401）。执行 `codex login --device-auth`，在自己的浏览器打开 `https://auth.openai.com/codex/device`，输入终端显示的一次性设备码（15 分钟内有效），终端出现 `Successfully logged in` 即可。`codex login status` 应为 `Logged in using ChatGPT` |
 | 每次运行 Codex 后都出现一批 `watcher-block HIGH … type=plugin` 告警 | Codex 登录 ChatGPT 后，每次启动都会把远程插件同步到 `~/.codex/plugins/cache/openai-curated-remote/`，DefenseClaw 的插件扫描对其中几个（如 visualize、sites、google-drive）报 HIGH 并自动阻止。这只是本地告警，不影响 Codex 使用，也不进入 AO。`scripts/04-reset-demo.sh` 不会关闭这类告警；演示 Alerts 面板前如需清理，可执行 `defenseclaw alerts dismiss --id <告警 ID> --yes`（ID 来自 `defenseclaw alerts --json`） |
 | Codex 一启动就结束，显示 `hook: SessionStart Stopped` | Emergency Stop 还在生效。`defenseclaw emergency-stop status --verbose` 查看，`defenseclaw emergency-stop release --all` 解除 |
-| AO 演示后 Codex 仍是 action 模式 | `scripts/05-ao-demo.sh` 正常结束、出错或 Ctrl-C 时都会自动复位。如果终端被直接关闭，按 [splunk-ao-integration.md 7.5](splunk-ao-integration.md#75-复位脚本会自动执行) 手动复位，然后用 `COLUMNS=200 defenseclaw guardrail status` 确认为 observe |
+| AO 演示后 Codex 仍是 action 模式 | `scripts/05-ao-demo.sh` 正常结束、出错或 Ctrl-C 时都会自动复位。如果终端被直接关闭，按 [splunk-ao-integration.md 8.5](splunk-ao-integration.md#85-复位脚本会自动执行) 手动复位，然后用 `COLUMNS=200 defenseclaw guardrail status` 确认为 observe |
 | `defenseclaw: command not found` | 当前 shell 的 PATH 里没有 `~/.local/bin`。新开一个终端，或执行 `export PATH="$HOME/.local/bin:$PATH"` |
 | `python3` 指向了 `~/.defenseclaw/.venv/bin/python3` 或报“没有那个文件” | 这是旧版开发环境留在当前 shell 中的 PATH（`~/.bashrc` 已修正）。新开终端即可 |
 | 表格被截断、显示成 `…` | 终端太窄。最大化浏览器窗口、缩小页面，或在命令前加 `COLUMNS=200`；TUI 会按窗口大小自动调整列 |
@@ -103,5 +103,5 @@ docker start defenseclaw-splunk-local-splunk-1
 | `/root/.defenseclaw/`、`/root/.local/bin/defenseclaw*` | 新版 DefenseClaw | 用 `defenseclaw uninstall` 移除 |
 | `~/.codex/config.toml` 的 `[hooks]` 段 | Codex 接入 DefenseClaw | 用 `defenseclaw uninstall` 移除 |
 | `/root/.defenseclaw/config.yaml.bak-20261223*`、`.env.bak-20261223`、`/root/.codex/config.toml.bak-20261223` | 2026-12-23 升级与接入 AO 前的备份 | 确认无需后可删除 |
-| `/etc/hosts` 中的 AO 条目、`/root/.defenseclaw/certs/`、桥接服务（`/opt/ao-ac-bridge/`、`/etc/ao-ac-bridge*`、systemd 单元） | Splunk AO 接入 | 按 [splunk-ao-integration.md 的撤销一节](splunk-ao-integration.md#10-撤销) 移除 |
+| `/etc/hosts` 中的 AO 条目、`/root/.defenseclaw/certs/`、桥接服务（`/opt/ao-ac-bridge/`、`/etc/ao-ac-bridge*`、systemd 单元） | Splunk AO 接入 | 按 [splunk-ao-integration.md 的撤销一节](splunk-ao-integration.md#11-撤销) 移除 |
 | `/root/defenseclaw-demo/workspace/` | AO 测试用的提示词、运行器和查询脚本 | 不再测试时可删除 |

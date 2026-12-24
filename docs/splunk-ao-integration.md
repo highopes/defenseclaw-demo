@@ -1,73 +1,197 @@
-# DefenseClaw → Splunk AO On-prem：Trace 采集与 Agent Control
+# DefenseClaw → Splunk AO On-prem：终端 AI Agent 的 Trace 采集与 Agent Control
 
 [← 返回 README](../README.md)
 
-本页记录 2026-12-23 在 Splunk-Sec 上实际完成的接入：DefenseClaw 把它守护的 Codex CLI 的每一轮对话、每一次工具调用以 trace 的形式送进同一机房内网的 Splunk AO On-prem（Galileo OTLP 目标），并用两种方式实现 Agent Control：
+本页说明如何把 DefenseClaw 与同一机房内网的 Splunk AO On-prem（Splunk Agent Observability）集成。DefenseClaw 在终端上守护各类 AI Agent，把它们的每一轮对话、每一次工具调用以 trace 的形式送进 AO（Galileo OTLP 目标），并用两种方式实现 Agent Control：
 
-- **方案 A**：DefenseClaw 自己的规则在 Codex 的 hook 处拦截，拦截决定随 span 元数据进入 AO；AO 用 Luna 指标做事后评估。
-- **方案 B**：一个本机桥接服务冒充 Cisco AI Defense 的检测接口，把每个提示词、工具调用、工具结果交给 AO Agent Control 评估。这样在 AO 控制台新建的 Controls 就能真正拦截 Codex。
+- **方案 A**：DefenseClaw 自己的规则在 Agent 的 hook 处拦截，拦截决定随 span 元数据进入 AO；AO 用 Luna 指标做事后评估。
+- **方案 B**：一个本机桥接服务冒充 Cisco AI Defense 的检测接口，把每个提示词、工具调用、工具结果交给 AO Agent Control 评估。这样在 AO 控制台新建的 Controls 就能真正拦截 Agent 的动作。
 
-文中的命令和输出都来自这次实际执行（输出有节选）。节点 IP 写作 `<AO_NODE_IP>`，日志流 ID 写作 `<LOG_STREAM_ID>`，所有 Key 都不出现在本文中。
+这套做法适用于 DefenseClaw 支持的各类 Agent（范围见 [2.5](#25-能覆盖哪些终端-ai-应用)）。2026-12-23 在 Splunk-Sec 上以 **Codex CLI 为样本**完成了接入和测试：文中的命令和输出都来自这次实际执行（输出有节选），标为“实测”的结论只针对 Codex 样本；其他 Agent 的说法来自 DefenseClaw 1.0.14 的官方文档和源码，未实测。节点 IP 写作 `<AO_NODE_IP>`，日志流 ID 写作 `<LOG_STREAM_ID>`，所有 Key 都不出现在本文中。
 
 ## 目录
 
-1. [能看到什么、看不到什么](#1-能看到什么看不到什么)
-2. [架构](#2-架构)
-3. [前提](#3-前提)
-4. [AO 侧手动步骤](#4-ao-侧手动步骤)
-5. [Splunk-Sec 侧手动步骤：Trace 采集](#5-splunk-sec-侧手动步骤trace-采集)
-6. [span 覆盖矩阵与 Luna 指标](#6-span-覆盖矩阵与-luna-指标)
-7. [方案 A：DefenseClaw 拦截，AO 展示](#7-方案-adefenseclaw-拦截ao-展示)
-8. [方案 B：AO Controls 经桥接拦截 Codex](#8-方案-bao-controls-经桥接拦截-codex)
-9. [排错](#9-排错)
-10. [撤销](#10-撤销)
-11. [公开仓库约束](#11-公开仓库约束)
+1. [为什么要集成 Splunk AO](#1-为什么要集成-splunk-ao)
+2. [集成后能实现的能力](#2-集成后能实现的能力)
+3. [架构](#3-架构)
+4. [前提](#4-前提)
+5. [AO 侧手动步骤](#5-ao-侧手动步骤)
+6. [Splunk-Sec 侧手动步骤：Trace 采集](#6-splunk-sec-侧手动步骤trace-采集)
+7. [span 覆盖矩阵与 Luna 指标](#7-span-覆盖矩阵与-luna-指标)
+8. [方案 A：DefenseClaw 拦截，AO 展示](#8-方案-adefenseclaw-拦截ao-展示)
+9. [方案 B：AO Controls 经桥接拦截](#9-方案-bao-controls-经桥接拦截)
+10. [排错](#10-排错)
+11. [撤销](#11-撤销)
+12. [公开仓库约束](#12-公开仓库约束)
 
-## 1. 能看到什么、看不到什么
+## 1. 为什么要集成 Splunk AO
 
-**进入 AO 的内容**（项目 `defenseclaw-demo`，日志流 `splunk-sec-codex`）：
+DefenseClaw 是装在每台终端上的守护进程。它在 Agent 动作发生之前拿到提示词和工具调用，结合本机上下文给出放行、告警或拦截的决定，并留下审计记录。它擅长回答“这一次调用危险不危险”，但可观测和护栏都只做到单台机器为止。Splunk AO 是集中的 Agent 可观测、评估与运行时控制平台，正好补上这些不足。
+
+以下依据 DefenseClaw 1.0.14 官方文档与源码、AO 官方文档（[agent-observability-docs.splunk.com](https://agent-observability-docs.splunk.com/)），以及本环境 AO 控制台的实际情况（2026-12-24 查看，galileo-stack 1.1.589）。
+
+### 1.1 可观测：DefenseClaw 记录了什么，缺什么
+
+| 方面 | DefenseClaw 1.0.14 自身 | 不足 | 集成 AO 后 |
+| --- | --- | --- | --- |
+| 内容记录 | 本地 SQLite 只保存日志，默认 7 天；不设脱敏剖面时含提示词、回答、工具参数原文。trace 和指标不在本地保存，只发往配置的目的地 | 没有集中的 trace / span 存储，内容分散在每台终端上，过期即删 | 全量明文 trace 进入 AO，按会话聚合；控制台有 Sessions、Traces、Messages、Agent graph 等视图（第 [7](#7-span-覆盖矩阵与-luna-指标) 节），可按任意元数据筛选（[8.3](#83-在-ao-中筛选被拦截的调用)） |
+| 查看与分析 | 可导出 OTLP 到自建后端；自带的本地 Grafana / Tempo（需要 Docker）和 Agent360 仪表盘按单台机器展示；告警、审计导出、TUI | 面向单机运维。看不到跨主机、跨用户的会话，没有人工标注和按评估结果筛选，只能按已知规则看已知问题 | **Signals** 定期扫描生产 trace，主动发现评估器和检索都没覆盖到的失败模式（官方称可识别 45 类 Agent 失败），给出根因、证据和修复建议；**AI Assistant** 用自然语言追问“Agent 为什么这样做”；日志流告警、自定义仪表盘 |
+| 质量评估 | 没有。DefenseClaw 只判断是否危险 | 不评估回答是否正确、有没有幻觉、任务是否完成、工具选得对不对 | 预置评估器：Agentic 类（Action Completion、Tool Selection Quality、Tool Error、Reasoning Coherence、Agent Efficiency 等），回答质量类（Correctness、Instruction Adherence、Ground Truth Adherence），RAG 类（Context Adherence 等，可识别基于上下文的幻觉），安全合规类（Prompt Injection、PII、Toxicity、Sexism）。打分可以用 LLM-as-judge、Luna 小模型或自定义代码 |
+| 评估的持续改进 | 没有 | 评估标准无法随业务调整 | **Annotation Queues** 人工标注；**Autotune**（即 Galileo 的 CLHF）：评审人纠正评估结果并说明理由，AO 据此改写 LLM-as-judge 评估器的提示词并自动出新版本；**Eval Tuner**（原 Luna Studio）用标注数据微调 Luna 评估器；**Experiments** 用数据集比较不同模型、提示词版本 |
+| token 与成本 | Tokenomics（Preview）只记录经过 gateway 的模型调用；hook 类 Agent 只有在 Agent 本身上报用量时才有 | Codex、Copilot CLI 等 hook 类 Agent 的 token 基本拿不到 | AO 可按 span 中的 token 算成本，另有组织级的 Tokenomics；hook 类 Agent 的情况见 [2.6](#26-token-与成本统计) |
+
+### 1.2 护栏：DefenseClaw 的判断能力与策略管理
+
+| 方面 | DefenseClaw 1.0.14 | 不足 | 集成 AO 后 |
+| --- | --- | --- | --- |
+| 策略管理 | 每台机器一份 `config.yaml` 和规则包；企业托管版由管理员经 MDM 下发 admin config，终端上不能本地修改；另有一个浏览器中的策略生成器，导出 YAML 和安装脚本 | 没有集中的策略控制台。改一条规则要重新下发到每台终端，规则包还有摘要锁定 | AO 控制台的 **Controls** 集中定义并绑定到日志流。修改后，接入该日志流的所有 Agent 下一次调用即生效（方案 B 实测），可以先设为 Observe 试运行，再改为 Deny |
+| 默认的判断方式 | 本地规则：正则、CEL 表达式、shell 语法树。不使用模型；本次默认规则包 292 条 | 擅长确定性的危险命令，难以覆盖自然语言的语义问题：中文提示词注入就没有命中（[7.4](#74-luna-指标)） | Luna 小模型控制：Prompt Injection、Toxicity、PII 等，在集群内 GPU 上运行（本环境为 Luna-3），一次评估约 70 ms（本次桥接实测 62–161 ms） |
+| 高速判定模型 | decision model 可选，默认关闭。需要自备 System One 协议的端点（例如自托管 Jev），或用 Google 托管的 Gemini Decision 1（Preview）。不随产品提供模型 | 没有开箱即用的高速判定模型 | AO On-prem 随平台部署 Luna-3（Gemma-4-E2B 基座 + 13 个 adapter），不需要外部模型服务。AO 也能接第三方 decision model 评估器（TypeSafe Jev、OpenAI GPT-6 Luna Decisions），需要外部 API，本环境未开（`luna_decision_evaluators=false`） |
+| LLM judge | 可选，默认关闭。模型自备（官方推荐 Bedrock 上的 Gemma 4 31B），内容会发给所选的模型服务。hook 类 Agent 只在 action 模式下使用，每次约增加 1–3 秒；Windows 和托管版为 Preview | 要另配模型和 Key；放在同步路径上延迟高 | AO 的 LLM-as-judge 评估器跑在异步路径上，不占 hook 时间；判分模型在“模型集成”中集中配置（本环境为集群内 qwen3-14b）。也能做 LLM 类控制，但一次约 21 秒，只适合异步审计 |
+| 判定模型的定制 | 规则可以自己写；judge 的提示词随规则包 | 没有用自有数据训练判定模型的手段 | Eval Tuner 用标注数据微调 Luna 评估器。本环境的训练已经可用，发布到 AO 尚未打通（sao-onprem 已知问题 K8） |
+| 判断效果与耗时 | 官方基准（1.0.10 RC，13 个公开工具调用数据集）：只用规则时 hook p50 17 ms、良性调用告警率 0.6%；完整级联（规则 + decision model + judge）F1 0.629、p50 834 ms | 语义类问题离不开模型，而同步调用模型会增加延迟 | A、B 分工：A 做确定性的、依赖本机上下文的判断，B 用 Luna 做语义判断，其余交给 AO 异步评估（[9.7](#97-最佳实践生成前引导同步拦截与异步审计)） |
+
+### 1.3 分工
+
+- **DefenseClaw 是终端上的传感器和执行点**：在动作发生前拿到内容，结合本机上下文判断，真正执行拦截。它也是 AO 拿到终端 Agent 内容的唯一途径。
+- **Splunk AO 是集中的观测、评估和策略平台**：保存全量会话，评估质量，发现未知问题，集中定义控制。
+- 两者合起来：DefenseClaw 负责采集和执行，AO 负责分析和决策。
+
+## 2. 集成后能实现的能力
+
+### 2.1 能力总览
+
+“本环境”指 2026-12-24 查看的 AO 控制台：galileo-stack 1.1.589，依据控制台 `/api/config` 返回的特性开关。
+
+| 能力 | 实现方式 | 状态 |
+| --- | --- | --- |
+| Agent 的会话与 trace 全量进入 AO | Galileo OTLP 目标（第 [6](#6-splunk-sec-侧手动步骤trace-采集) 节） | ✅ 实测（Codex 样本） |
+| Sessions、Traces、Agent graph 视图，按元数据筛选 | AO 控制台 | ✅ 实测 |
+| 安全类评估：Prompt Injection、Toxicity、PII（Luna） | 在日志流上启用评估器（[5.3](#53-启用-luna-指标)） | ✅ 实测（[7.4](#74-luna-指标)） |
+| 质量类评估：Correctness、Action Completion、Tool Selection Quality 等（LLM-as-judge） | 在日志流上启用评估器 | ⚠️ 本环境可用（判分模型为集群内 qwen3-14b），**未在 DefenseClaw 的 trace 上验证**。hook 类 Agent 的每个 chat 或 tool 各成一条 trace，chat span 只有本轮提示词和最终回答，依赖完整 Agent 轨迹的评估器效果要实测，会话级评估器更可能适用（推断） |
+| Signals、AI Assistant | AO 控制台 | ⚠️ 本环境已开启（`signals_page`、`signals_v2`、`ai_assistant` 为 true），需要在 AO 中配置可用的模型（Signals 要选推理模型）；未在本次数据上验证 |
+| 日志流告警、自定义仪表盘 | 日志流 Alerts、Dashboards | ⚠️ 本环境已开启（`logstream_alerts`、`custom_dashboards`），未配置 |
+| 人工标注、Autotune | Annotation Queues、评估器 | ⚠️ 本环境已开启（`annotation_queues`、`autotune_2`），未使用 |
+| 微调评估器 | Eval Tuner（Luna Studio） | ⚠️ 本环境可训练；发布到 AO 未打通，AO 侧开关 `luna_fine_tuning`、`finetuned_scorers` 为 false |
+| 拦截决定在 AO 中可见、可筛选 | 方案 A（第 [8](#8-方案-adefenseclaw-拦截ao-展示) 节） | ✅ 实测 |
+| AO 控制台的 Controls 实时拦截 Agent | 方案 B（第 [9](#9-方案-bao-controls-经桥接拦截) 节） | ✅ 实测 |
+| token 与成本 | 见 [2.6](#26-token-与成本统计) | ❌ hook 类 Agent 的 span 中没有 token；AO Tokenomics 本环境未开通 |
+
+### 2.2 进入 AO 的内容
+
+以 Codex 样本为例（项目 `defenseclaw-demo`，日志流 `splunk-sec-codex`）。其他 Agent 的 span 种类相同，属性是否齐全取决于该 Agent 的 hook 上报了什么。
 
 | 内容 | AO 中的形态 |
 | --- | --- |
-| Codex 每一轮的提示词和回答 | `chat gpt-5.6-sol`（llm span），带模型名与 provider，输入输出为原文 |
+| 每一轮的提示词和回答 | llm span，Codex 样本中为 `chat gpt-5.6-sol`，带模型名与 provider，输入输出为原文 |
 | 每次工具调用的参数和结果 | `execute_tool <工具名>`（tool span），如 Bash、apply_patch、MCP 工具、子 Agent 的 spawn / wait |
-| 会话 | 按 Codex 的 session id（`gen_ai.conversation.id`）聚合；子 Agent 显示为独立的 `invoke_agent default` |
+| 会话 | 按 Agent 的 session id（`gen_ai.conversation.id`）聚合；子 Agent 显示为独立的 `invoke_agent default` |
 | 用户、Agent 身份 | `user.id`、`defenseclaw.user.name`、`defenseclaw.agent.identity.id` 等元数据 |
 | 拦截决定（仅 action 模式） | 被拦截的 span 带 `defenseclaw.guardrail.action/.rule_id/.severity` 和 `defenseclaw.outcome=blocked` |
 | Luna 指标 | 日志流上启用的 Prompt Injection、Toxicity、PII（SLM）在 trace 级自动打分 |
 
-**不进入 AO 的内容**：
+### 2.3 不进入 AO 的内容
 
 | 内容 | 原因 |
 | --- | --- |
-| token 用量与成本 | Codex 走 hook，hook 负载里没有 token。route-only 也不能补上（实测，见 [6.3](#63-route-only-的结论)） |
+| token 用量与成本 | hook 类 Agent 的 hook 负载里通常没有 token：Codex 样本实测没有，route-only 也补不上（见 [7.3](#73-route-only-的结论)）。其他办法见 [2.6](#26-token-与成本统计) |
 | observe 模式下的规则命中 | 只记在 DefenseClaw 本地告警和审计中，span 上没有 guardrail 元数据 |
-| AI 发现、技能 / MCP / 插件扫描、审计、告警 | 它们不是 trace，而 Galileo 目标只发 traces |
+| AI 发现、技能 / MCP / 插件扫描、审计、告警 | 它们不是 trace，而 Galileo 目标只发 traces。需要时另配 Splunk HEC 目标送进 Splunk |
 | Emergency Stop | 被停住的会话在请求模型前就结束了，不产生任何 span |
-| workflow、retrieval、guardrail judge 三类 span | Codex 的 hook 路径不产生 workflow，Codex 没有检索，DefenseClaw 的 LLM judge 未启用 |
+| workflow、retrieval、guardrail judge 三类 span | hook 路径不产生 workflow；Codex 样本没有检索；DefenseClaw 的 LLM judge 未启用 |
 | AO 原生的 `agent_control.*` 控制 span | 这是托管版功能，只在 Cisco Secure Client 托管部署加 Cisco AI Defense 云时启用（源码 `internal/observability/destinations/otlp/managed_ao_traces.go`），开源按用户安装用不了 |
 | 方案 B 中 AO 的评估记录 | 桥接不写 span。AO 中能看到的是 DefenseClaw span 上的 guardrail 元数据（`rule_id` 为 `CISCO-CUSTOM-<哈希>`），控制名在 DefenseClaw 本地告警里 |
 
-**两种控制方案对比**：
+### 2.4 两种控制方案对比
 
 | | 方案 A | 方案 B |
 | --- | --- | --- |
 | 谁做决定 | DefenseClaw 本地规则包 | AO 控制台中绑定到日志流的 Controls（regex、Luna） |
-| 在哪里改策略 | Splunk-Sec 上的规则包 | AO 控制台 |
-| 拦截点 | Codex hook：UserPromptSubmit、PreToolUse、PostToolUse | 同左（经 DefenseClaw 的 AI Defense 通道） |
+| 在哪里改策略 | 每台终端上的规则包 | AO 控制台 |
+| 拦截点 | Agent 的 hook。Codex 样本为 UserPromptSubmit、PreToolUse、PostToolUse | 同左（经 DefenseClaw 的 AI Defense 通道） |
 | AO 中可见 | span 元数据，`rule_id` 为本地规则名 | span 元数据，`rule_id` 为 `CISCO-CUSTOM-<哈希>` |
 | AO 不可用时 | 不受影响 | 失败放行：只剩本地规则 |
 | 额外组件 | 无 | 桥接服务 `ao-ac-bridge`（systemd） |
 
 两套方案可以同时启用（本环境就是如此）：在 action 模式下，任一方判定拦截，这次调用就会被拦截。
 
-## 2. 架构
+### 2.5 能覆盖哪些终端 AI 应用
+
+AO 本身不接触终端，可观测和 Agent Control 都要经过终端上的 DefenseClaw gateway。所以**能覆盖哪些终端 AI 应用，取决于 DefenseClaw 能否在动作发生之前拿到它们的内容**，接入途径有五种：hook、插件、模型代理、ACP 编辑器入口和通用事件接口。下表依据 DefenseClaw 1.0.14 的[支持矩阵](https://cisco-ai-defense.github.io/defenseclaw/docs/support-matrix/)、[能力矩阵](https://cisco-ai-defense.github.io/defenseclaw/docs/connectors/capability-matrix/)和源码，除 Codex 外都未实测。
+
+总体上，DefenseClaw 能接入 13 个具名产品或形态，几乎都是会调用工具的 AI Agent，以编码 Agent 为主。每个平台各有 12 个正式支持：Linux 另有 Cowork 为 Preview；macOS 只支持 Apple silicon，另有 Amp 为 Preview；Windows 只支持 x64，没有 ZeptoClaw。网页版 AI、AI 聊天客户端等**不在 DefenseClaw 的覆盖范围内**，表中给出可行的其他方案，思科方案优先。
+
+| 类别 | 代表应用 | 平台 | AO 可观测 | 方案 A | 方案 B | 难度与其他方案（思科优先） |
+| --- | --- | --- | --- | --- | --- | --- |
+| 命令行编码 Agent | Claude Code、**Codex（本次样本）**、GitHub Copilot CLI、Devin CLI、kiro-cli、Hermes；OpenCode、Amp（插件） | 三平台（Amp 在 macOS 为 Preview） | ✅ chat 与 tool span；token 多数没有（[2.6](#26-token-与成本统计)） | ✅ 都能拦工具调用；提示词见下一张表 | ✅ | **低**：`defenseclaw setup <connector>`，再按本文配置 Galileo 目标和桥接。组织级成本可另用 AO Tokenomics |
+| IDE 与桌面 Agent | Cursor（Desktop 2.4–4.0 与 Agent CLI）、Kiro IDE、Antigravity、**Claude Desktop 的 Cowork 模式**（经 Claude Code hook，Linux 为 Preview）、VS Code 中的 GitHub Copilot Agent（只在企业托管版，经机器策略）、Zed / JetBrains 中的 ACP Agent（ACP guard：Zed + Kiro 在 macOS 为 Supported，其余为 Preview） | 三平台 | ✅ | ✅ | ✅ | **低到中**：方法同上。VS Code 中的 Copilot 需要企业托管版；ACP 要把编辑器中的 Agent 入口换成 DefenseClaw 的入口 |
+| 走模型代理的个人 Agent | OpenClaw（可由聊天软件驱动的个人 Agent）、ZeptoClaw | OpenClaw 在 Linux、macOS 上走模型代理，在 Windows 上走 hook（要求 2026.8.35 及以上）；ZeptoClaw 只有 Linux、macOS | ✅ 模型请求经过 gateway，span 可带 token（推断） | ✅ 请求、响应、工具调用都能拦 | ⚠️ 源码显示代理通道也会调用 AI Defense 检测，未验证 | **中**：代理类与 hook 类 Agent 不能共用一个 gateway。本机的 OpenClaw 2026.4.24 低于原生插件所需的 2026.8.35，只能走代理（[install.md](install.md)） |
+| 自研 Agent、企业内部 Agent 平台 | 用 Python、LangChain、Agents SDK 等写的 Agent；多用户 Agent 网关 | 三平台（托管版 Windows 不提供该接口） | ⚠️ 经 `agent-gateway` 接口上报 `user_prompt`、`pre_tool`、`post_tool` 等事件；事件中没有“模型回答”，chat span 可能不完整（推断） | ✅ 由调用方执行 DefenseClaw 的答复 | ✅ | **中**：要改代码。**更推荐**直接用 Splunk AO SDK / OpenTelemetry 写 trace，用 Agent Control SDK 做控制（参考 Golden Demo），观测更完整；需要端侧护栏时再叠加 DefenseClaw。也可用 Cisco AI Defense 的运行时防护 |
+| 本地模型 | Ollama、LM Studio、vLLM、本地模型文件 | 三平台 | ❌ 只做资产发现（结果不进 AO） | ❌ | ❌ | 经已支持的 Agent 调用时，随该 Agent 一起覆盖；直接调用本地模型的自研应用按上一行处理。DefenseClaw 的 AI 发现能列出模型和服务（可经 Splunk HEC 送进 Splunk）。本机回环流量网络类产品看不到 |
+| AI 聊天桌面客户端 | ChatGPT、Claude（普通对话）、Microsoft Copilot、Gemini、豆包、Kimi、元宝、DeepSeek 等 | — | ❌ | ❌ | ❌ | **本方案做不到**，DefenseClaw 只能发现进程，以及它连了哪家 AI 服务（运行时平面 B，只有元数据）。**思科方案**：① **Cisco Secure Access 的 AI Access**（SSE）识别并控制对生成式 AI 应用的访问，用 AI 护栏和 DLP 检查提示词、回答和上传的文件（流量要经 Secure Client、隧道或 PAC 引到 Secure Access 并解密）；② **Cisco Umbrella** 的 Generative AI 内容分类和应用清单，在 DNS / Web 层允许或阻止；③ **Cisco Secure Web Appliance**：AsyncOS 16.0 起，ADC（Application Discovery and Control）引擎能识别 1,200 多个生成式 AI 应用（ChatGPT、Claude、GitHub Copilot 等），可监控、允许或阻止；内容检查要开 HTTPS 解密并经 ICAP 外接 DLP，发布说明中没有提示词注入这类 AI 护栏（这类能力在 Secure Access 的 AI Access 中）。部分客户端可能因证书固定而无法解密，要按应用验证 |
+| 网页版 AI | chatgpt.com、claude.ai、gemini.google.com、copilot.microsoft.com、各类国产 AI 网页、企业内部 AI 网页 | — | ❌ | ❌ | ❌ | **本方案做不到**。**思科方案**：同上一行的 Secure Access AI Access、Umbrella、SWA ADC；另有 **Cisco Secure Browser Extension**（Secure Access，2026-11 GA），在 Chrome、Edge、Brave 中执行浏览器动作保护和实时 DLP。企业自建的 AI 网页应用，在后端接入 AO SDK 和 Agent Control |
+| IDE 中的 AI 插件 | VS Code 中 Copilot Chat 的普通对话、Cline、Roo Code、Continue、通义灵码等 | — | ❌ DefenseClaw 只能列出插件清单 | ❌ | ❌ | 要等这些产品提供 hook，或以 CLI / ACP 形式运行后再接入。网络侧可用 Secure Access AI Access 或 SWA ADC 识别和控制它们访问的 AI 服务 |
+| Office 与 SaaS 内嵌 AI | Microsoft 365 Copilot、Notion AI 等 | — | ❌ | ❌ | ❌ | 在服务端运行，终端看不到。网页访问部分可用 Secure Access AI Access 或 SWA 控制；租户内的数据治理用厂商自身的工具，例如 Microsoft Purview |
+| 移动端 | iOS、Android 上的 AI 应用 | — | ❌ | ❌ | ❌ | DefenseClaw 不支持。可考虑 Umbrella / Secure Access 的移动端接入做网络层控制，以产品文档为准 |
+| Linux 边缘与 IoT 设备上的 Agent | DefenseClaw Edge Connector（C 引擎，Preview） | Linux | ❌ 走独立的 Fleet / MQTT 体系，文档中没有 Galileo 导出 | 本地拦截 | ❌ | **高**：需要自行把 Fleet 数据转成 trace，或在 Agent 中另接 AO SDK |
+
+**已支持的 Agent 之间，对 AO 能力影响最大的差异**（[能力矩阵](https://cisco-ai-defense.github.io/defenseclaw/docs/connectors/capability-matrix/)、[Tokenomics](https://cisco-ai-defense.github.io/defenseclaw/docs/observability/tokenomics/)）：
+
+| Agent | 能否在提示词阶段拦截（决定 AO 的提示词注入控制能否实拦） | token 能否进 AO |
+| --- | --- | --- |
+| Claude Code（含 Cowork） | ✅（Cowork 为 Preview） | 可能：官方称可从会话记录取得用量，未验证是否进入 span |
+| Codex | ✅ | ❌ 实测没有（[7.3](#73-route-only-的结论)） |
+| Cursor、Devin | ✅ | 官方文档未写明 |
+| GitHub Copilot CLI | ⚠️ 1.0.76 起把被拦的提示词替换为一条提示 | ❌ 官方明确 hook 不带 token |
+| Kiro | ⚠️ 只在 Kiro IDE 中能拦 | 官方文档未写明 |
+| Hermes、OpenCode、Antigravity、Amp | ❌ 只能拦工具调用（Amp 还能在工具结果送到模型之前扣下） | 官方文档未写明 |
+| OpenClaw、ZeptoClaw | ✅ 请求和响应都能拦 | ✅（推断） |
+
+另外，Codex、Copilot CLI、Hermes、Antigravity 的 hook 在超时或启动失败时可能直接放行这次调用（Codex 见 [DefenseClaw 已知局限](https://cisco-ai-defense.github.io/defenseclaw/docs/known-limits/#codex)）。
+
+**实施难度分级**：
+
+| 级别 | 适用 | 工作量与要点 |
+| --- | --- | --- |
+| L1 配置级 | 已支持的 Agent，单台或少量终端 | 约半天。照搬第 [6](#6-splunk-sec-侧手动步骤trace-采集) 节和第 [8](#8-方案-adefenseclaw-拦截ao-展示) 节，把 `--connector` 换成对应的 Agent。一个 gateway 可以同时接多个 hook 类 Agent，共用一个 Galileo 目标 |
+| L2 工程化 | 成批终端（Windows、macOS 笔记本等） | 数天到数周：<br>① **批量部署**：企业托管版用 Intune 部署是正式支持的，Jamf 等其他 MDM 为 Preview；托管版中 Galileo 也是 Preview，没有 `setup galileo` 命令，Key 要用 `enterprise secret set` 下发。<br>② **网络**：本环境内网只能经“节点 IP + NodePort 31443 + 域名解析覆盖 + 集群 CA”访问 AO，办公网和远程笔记本要另外解决访问路径和 DNS，不宜逐台改 hosts。<br>③ **方案 B 规模化**：桥接目前是单机服务，只绑定一个日志流；AI Defense v1 检测请求不带 Agent、用户和会话信息（[9.6](#96-已知局限)）。若改为集中部署，需要 HTTPS 和高可用，AO 组织级 Key 不能下发到终端。<br>④ **AO 容量**：hook 类 Agent 的每次模型调用和工具调用各是一条 trace，Luna 按 trace 打分，ingest 和 GPU 负载随终端数增长（推断）。 |
+| L3 改代码 | 自研 Agent | 走 `agent-gateway` 接口，或直接接 AO SDK |
+| L4 本方案不可行 | 网页版 AI、聊天客户端、IDE 插件、SaaS 内嵌 AI、移动端 | 改用上表中的思科网络与浏览器侧方案。这些产品的日志可以送进 Splunk，与 AO 互补 |
+
+官方托管路线也不适用于本地部署的 AO：DefenseClaw 作为 Cisco Secure Client 模块时只支持 Windows 和 macOS，由 Cisco AI Defense 云做全部决定，AO 导出目标必须是 `.cisco.com` 的代理（源码 `docs-site/content/docs/enterprise/secure-client.mdx`）。
+
+### 2.6 Token 与成本统计
+
+**问题所在**：AO 根据 llm span 中的 token 数和模型价格计算成本（本环境 `model_pricing`、`integration_costs` 开关为 true）。hook 类 Agent 的 hook 负载通常不带 token，所以 DefenseClaw 导出的 chat span 没有 token，AO 中的成本也是空的。Codex 样本实测如此（[7.3](#73-route-only-的结论)）。
+
+可选的办法：
+
+| 办法 | 统计什么 | 数据在哪里 | 前提与限制 |
+| --- | --- | --- | --- |
+| DefenseClaw Tokenomics + route-only（Claude Code、Codex） | 每次模型调用的 token，按自己配置的价格表算出的成本，以及路由信息 | DefenseClaw 本地（`defenseclaw routing usage`）；`log.model.usage` 记录属于 `model.io` 日志，可以导出到 Splunk HEC、OTLP 日志后端或 Grafana | Galileo 目标只收 trace，**这些记录进不了 AO**；实测 Codex 改走 route-only 后，本地有 token（3 次调用，in 31434 / out 209），AO 的 chat span 仍然没有（[7.3](#73-route-only-的结论)）。模型请求改经本机 gateway，要改 Agent 的配置 |
+| 代理类 Agent（OpenClaw、ZeptoClaw） | 同上 | DefenseClaw；chat span 也可能带 token，AO 可据此算成本（推断） | 只适用于这两种 Agent，Windows 上没有代理 |
+| Claude Code 的会话记录 | 官方称可从会话记录读到用量 | DefenseClaw；是否进入 AO 的 span 未验证 | 要能读到该用户的会话记录 |
+| **Splunk AO Tokenomics** | 按服务商、模型、团队、个人统计 token、成本和活跃用户，按组织架构逐级汇总；预算、异常告警、预测为后续功能 | AO 控制台的 Tokenomics 页 | 数据来自各服务商的组织级用量数据（Claude Code、Codex、Cursor、GitHub Copilot、Windsurf），**与 trace 无关，看不到单次调用**；每天同步一次，不回填；要在 Settings 中填入各服务商要求的凭据，并导入组织架构（Workday 格式的 CSV 或 Workday API，按工作邮箱把用量关联到人）；Codex 的成本按组织配置的 credit 单价折算，推断需要企业或团队版账号，个人 ChatGPT 登录（如 Splunk-Sec 上的 Codex）不适用 |
+| 自研应用直接用 AO SDK | 每个 llm span 的 token 与成本 | AO | 要改代码 |
+
+**AO Tokenomics 在 On-prem 和 SaaS 上的可用性**：
+
+| 部署形态 | 官方说法 | 本环境实际情况 |
+| --- | --- | --- |
+| On-prem | 发布说明 2026-09-15 宣布 Tokenomics；文档有 On-premises 页签：从主菜单 **Tokenomics → Settings** 配置，需要 admin 角色 | **未开通**：主菜单中没有 Tokenomics；直接访问 `/tokenomics` 会跳转到 Tokenomics Cost 页，系统管理员也显示 “You don't have access to this page”；`/api/config` 中 `tokenomics_ai_usage=false`，部署标记为 `airgapped=true` |
+| SaaS（Splunk Observability Cloud） | 同日宣布；**Agent Observability → Tokenomics → Settings / Cost**，需要 `agent_observability_admin` 角色；Splunk 博客称也会在 Cisco Cloud Control 中提供。AO SaaS 可用的 realm 为 us0、us1、eu0、au0、jp0 | 未在本次调查中使用 |
+
+要在本环境启用 Tokenomics，需要向 Splunk 确认授权和开通方式。本环境的其他特性开关是经 values 中的 `GALILEO_FEATURE_FLAG_<名称>: "enabled"` 打开的（例如 `AGENT_CONTROL_LLM_EVAL`），Tokenomics 能否同样打开**未验证**。同时，AO 要能访问各服务商的用量接口，而本集群标记为 air-gapped，出网策略要先放行。
+
+**建议**：看组织级的 AI 编码工具成本和采用率，用 AO Tokenomics（SaaS 已发布，On-prem 需要先开通）；要把 token 和单次调用对应起来，用 route-only 或代理类 Agent，把 DefenseClaw 的用量记录送进 Splunk；两者都不行的，宁可留空，也不要估算 token。
+
+## 3. 架构
 
 ```mermaid
 flowchart LR
   subgraph SS["Splunk-Sec（Ubuntu 24.04，root）"]
-    codex["Codex CLI 0.153.4"] -->|"hooks"| gw["defenseclaw-gateway 1.0.14<br/>127.0.0.1:18970"]
-    codex -->|"模型请求"| openai["OpenAI / ChatGPT"]
+    codex["受保护的 Agent<br/>（样本：Codex CLI 0.153.4）"] -->|"hooks"| gw["defenseclaw-gateway 1.0.14<br/>127.0.0.1:18970"]
+    codex -->|"模型请求"| openai["模型服务<br/>（样本：OpenAI / ChatGPT）"]
     gw -->|"方案 B：POST /api/v1/inspect/chat<br/>X-Cisco-AI-Defense-API-Key = 共享密钥"| bridge["ao-ac-bridge（systemd）<br/>127.0.0.1:18990"]
     hosts["/etc/hosts：<br/>api.csco-splunk-ao.aibus88.com → AO_NODE_IP"]
   end
@@ -85,19 +209,20 @@ flowchart LR
 要点：
 
 - 机房内网**不允许**经 AO 的公网发布地址回访，只能走“节点 IP + NodePort 31443 + 域名解析覆盖 + 集群 CA”。入口证书的 SAN 只有域名，所以必须用域名访问，并用 `/etc/hosts` 把域名解析到节点 IP。
-- 只有精确路径 `/otel/v1/traces` 会进入 ingest-service；`/otel/traces` 会落到 api 服务（见 [排错](#9-排错)）。
+- 只有精确路径 `/otel/v1/traces` 会进入 ingest-service；`/otel/traces` 会落到 api 服务（见 [排错](#10-排错)）。
 - 桥接只监听回环地址，入站请求需要共享密钥；出站访问 AO 时校验集群 CA。
+- 接入其他 Agent 时架构不变：一个 gateway 可以同时接多个 hook 类 Agent，它们共用同一个 Galileo 目标和同一个桥接。日志流名 `splunk-sec-codex` 只是本次样本的命名。
 
-## 3. 前提
+## 4. 前提
 
 | 项目 | 本次环境 |
 | --- | --- |
 | DefenseClaw | **1.0.14**（Galileo 目标为 Preview；1.0.13 已具备 Galileo 能力，升级是为了演示 Emergency Stop）。升级过程见 [install.md](install.md#升级到-1014) |
-| 受保护的 Agent | Codex CLI 0.153.4，ChatGPT 登录，hook 合约 `codex-hooks-v4`，平时为 observe 模式 |
-| Splunk AO | galileo-stack 1.1.565；agent-control v0.6.33（server 8.17.2）；ingest-service v0.138.0 |
+| 受保护的 Agent（样本） | Codex CLI 0.153.4，ChatGPT 登录，hook 合约 `codex-hooks-v4`，平时为 observe 模式。其他 Agent 的版本要求见 DefenseClaw 的 [Hook contracts](https://cisco-ai-defense.github.io/defenseclaw/docs/connectors/compatibility/) |
+| Splunk AO | 测试时为 galileo-stack 1.1.565；agent-control v0.6.33（server 8.17.2）；ingest-service v0.138.0。2026-12-24 已升级到 1.1.589（agent-control v0.6.38、ingest-service v0.143.0），本文的接入未在新版本上重测 |
 | 网络 | Splunk-Sec 与 AO 节点在同一内网，可直连任一节点的 TCP 31443；没有任何 `*_proxy` 变量 |
 | 证书 | 入口证书由集群自签的 “csco-splunk-ao Lab Root CA” 签发 |
-| 中文 | AO 的原文保留补丁为 on（Luna 才能对中文内容打分） |
+| 中文 | 测试时 AO 的原文保留补丁为 on（Luna 才能对中文内容打分）；1.1.589 起厂商已修复，不再需要补丁 |
 | 本机端口 | 18990 空闲（桥接用） |
 
 只读自查（Splunk-Sec）：
@@ -112,11 +237,11 @@ for ip in <AO_NODE_IP> ...; do curl -sk -o /dev/null -w "$ip %{http_code}\n" \
 
 本次 4 个节点都返回 200，耗时约 0.01 秒。这里的 `-k` 只用于确认网络是否连通，正式配置一律校验证书。
 
-## 4. AO 侧手动步骤
+## 5. AO 侧手动步骤
 
 控制台：`https://console.csco-splunk-ao.aibus88.com`。这一版控制台把日志流称为 **Agent Stream**，Luna 指标称为 **(SLM)** 评估器。
 
-### 4.1 项目与日志流
+### 5.1 项目与日志流
 
 1. **Projects → Create new project** → Project Name `defenseclaw-demo` → **Create project**。
 2. 项目 **Overview → Agent Streams → Create Agent Stream** → Name `splunk-sec-codex` → **Create Agent Stream**（提示 “Agent Stream successfully created”）。
@@ -124,7 +249,7 @@ for ip in <AO_NODE_IP> ...; do curl -sk -o /dev/null -w "$ip %{http_code}\n" \
 
 > OTLP 写入时，如果项目或日志流的名字不存在，AO 会**自动新建**一个，拼错时不会报错。所以要先在控制台建好，再核对 DefenseClaw 配置里的拼写。
 
-### 4.2 API Key（由操作者本人创建，不要发到聊天或工单中）
+### 5.2 API Key（由操作者本人创建，不要发到聊天或工单中）
 
 | 名称 | 级别 | 用途 |
 | --- | --- | --- |
@@ -133,7 +258,7 @@ for ip in <AO_NODE_IP> ...; do curl -sk -o /dev/null -w "$ip %{http_code}\n" \
 
 Key 只在创建时显示一次。下文都用隐藏提示把它写进 Splunk-Sec，不会出现在命令行和屏幕上。
 
-### 4.3 启用 Luna 指标
+### 5.3 启用 Luna 指标
 
 日志流页面右上角 **Configure Evaluators** → 打开下面 5 个开关 → 点 **Apply** 保存（只打开开关不点 Apply 不会保存）：
 
@@ -147,7 +272,7 @@ Key 只在创建时显示一次。下文都用隐藏提示把它写进 Splunk-Se
 
 ![Configure evaluators：5 个 SLM 评估器已启用](images/ao/01-evaluators.png)
 
-### 4.4 Controls（只有方案 B 需要）
+### 5.4 Controls（只有方案 B 需要）
 
 **Controls → Create new control**，表单中有 Control name、Description、Stages（默认 PRE）、Action（Observe / Deny / Steer）、Execution environment（Server）、Step types（LLM / Tool / Retriever / Trace / Session）、Evaluator configuration（Add evaluator：llm / luna / json / list / regex / sql）。本次建了两个控制：
 
@@ -159,12 +284,13 @@ Key 只在创建时显示一次。下文都用隐藏提示把它写进 Splunk-Se
 - 提示词注入控制的 Step type 必须是 **Trace**：Luna 护栏评估器只对 trace 步骤打分。
 - Stage 为 PRE 时，luna 的 Evaluator 下拉只列出“只看输入”的评估器（Input PII / Sexism / Tone / Toxicity 和 Prompt Injection）。
 - 不要用 `llm` 类评估器：一次约 21 秒，超过 DefenseClaw 的 3 秒超时，等于不生效。
+- 控制与 Agent 的种类无关：只要 Agent 经 DefenseClaw 接入同一个日志流，这两个控制对它同样生效。控制名中的 `codex` 只是本次样本的命名。
 
 然后把两个控制绑定到日志流：打开日志流 `splunk-sec-codex` → **Controls** 页签 → **Add control** → 在控制库中对两者各点一次 **Clone and attach**。绑定的是克隆件，名称会带后缀 `-clone-<十六进制>`：
 
 ![日志流 splunk-sec-codex 上绑定的两个控制](images/ao/04-stream-controls.png)
 
-## 5. Splunk-Sec 侧手动步骤：Trace 采集
+## 6. Splunk-Sec 侧手动步骤：Trace 采集
 
 以下操作都以 root 在 Splunk-Sec 上执行。改动前先备份：
 
@@ -174,7 +300,7 @@ cp -p ~/.defenseclaw/.env ~/.defenseclaw/.env.bak-$(date +%Y%m%d)
 cp -p /etc/hosts /etc/hosts.bak-$(date +%Y%m%d)
 ```
 
-### 5.1 集群 CA
+### 6.1 集群 CA
 
 从 AO 管理节点取得集群根 CA `ca.crt`（sao-onprem 部署目录 `.secret/generated/tls/ca.crt`，集群内 ConfigMap `csco-lab-root-ca` 中的 `ca.crt` 也是同一个证书）。这是公开证书，不含私钥，可以用 JumpServer 文件管理或 scp 传到 Splunk-Sec：
 
@@ -192,7 +318,7 @@ sha256 Fingerprint=7B:28:3F:5C:…:7A:AF:58:1A          # 与 AO 管理节点上
 
 CA 只给 DefenseClaw 和桥接各自使用，**不导入**系统信任库。
 
-### 5.2 /etc/hosts
+### 6.2 /etc/hosts
 
 `/etc/hosts` 中追加两行，节点 IP 任选一个（ingress 的 `externalTrafficPolicy: Cluster`，任一节点都能转发）：
 
@@ -206,7 +332,7 @@ getent hosts api.csco-splunk-ao.aibus88.com          # → <AO_NODE_IP> api.csco
 
 本机的 cloud-init 没有启用 `manage_etc_hosts`，所以重启不会覆盖 `/etc/hosts`。所选节点宕机时，改成另一个节点的 IP 即可。
 
-### 5.3 带证书校验的连通测试
+### 6.3 带证书校验的连通测试
 
 ```bash
 CA=/root/.defenseclaw/certs/csco-splunk-ao-lab-root-ca.crt
@@ -224,7 +350,7 @@ POST /otel/v1/traces (no key) -> 401
 
 不带 `--cacert` 时会报 `curl: (60) SSL certificate problem: self-signed certificate in certificate chain`，说明必须信任集群 CA。
 
-### 5.4 写入 OTLP Key
+### 6.4 写入 OTLP Key
 
 ```bash
 defenseclaw keys set GALILEO_API_KEY        # 在隐藏提示中粘贴 defenseclaw-otlp 的 Key，回车（不回显）
@@ -237,7 +363,7 @@ defenseclaw keys set GALILEO_API_KEY        # 在隐藏提示中粘贴 defensecl
     The running gateway keeps the GALILEO_API_KEY it loaded at start; apply the change with: defenseclaw-gateway restart
 ```
 
-### 5.5 添加 Galileo 目标（先预览，再以禁用状态写入）
+### 6.5 添加 Galileo 目标（先预览，再以禁用状态写入）
 
 自托管时 `setup galileo` 从控制台地址推导出的路径是 `/otel/traces`，在本环境中不对，必须用 `--trace-endpoint` 显式指定 `/otel/v1/traces`：
 
@@ -263,7 +389,7 @@ defenseclaw setup galileo --non-interactive --deployment self-hosted \
 
 先以禁用状态写入，是因为 `setup galileo` 没有 CA 和私网相关的参数，要在下一步补齐后再启用。
 
-### 5.6 补上 CA 与私网许可
+### 6.6 补上 CA 与私网许可
 
 用 `config set` 修改（先校验再写入），不手工编辑 YAML：
 
@@ -306,7 +432,7 @@ observability:
       allow_private_networks: true
 ```
 
-### 5.7 校验、启用、重启
+### 6.7 校验、启用、重启
 
 ```bash
 defenseclaw config validate          # OK file exists / OK syntax OK / OK config is valid
@@ -314,7 +440,7 @@ defenseclaw setup galileo enable     # galileo: enabled
 defenseclaw-gateway restart          # GALILEO_API_KEY 是在 gateway 启动之后写入的，需要重启才会加载
 ```
 
-### 5.8 验证
+### 6.8 验证
 
 ```bash
 defenseclaw setup redaction status
@@ -373,11 +499,13 @@ curl -s http://127.0.0.1:18970/health | jq -c '[.. | objects | select(has("deliv
 # {"accepted":645,"delivered":645,"dropped":0,"rejected":0,"retried":0}
 ```
 
-## 6. span 覆盖矩阵与 Luna 指标
+## 7. span 覆盖矩阵与 Luna 指标
+
+本节是 Codex 样本的实测结果。其他 Agent 的 span 种类相同，但属性是否齐全（例如有没有 token、有没有提示词）取决于该 Agent 的 hook 上报了什么，接入后要按本节的方法逐个核对。
 
 数据来自 Codex 的 7 个样例（问答、shell、写改文件、MCP 工具、子 Agent、base64 管道、提示词注入）加一次 TUI 会话（含 `/compact`），用 AO 的 `POST /v2/projects/<项目ID>/spans/search` 接口统计。
 
-### 6.1 span 家族
+### 7.1 span 家族
 
 | span 家族 | AO 类型 / 名称 | 本次数量 | 说明 |
 | --- | --- | --- | --- |
@@ -388,7 +516,7 @@ curl -s http://127.0.0.1:18970/health | jq -c '[.. | objects | select(has("deliv
 | retrieval | — | 0 | Codex 没有检索 |
 | guardrail judge | — | 0 | DefenseClaw 的 LLM judge 未启用 |
 
-### 6.2 属性
+### 7.2 属性
 
 | 属性 | 有无 | 位置 |
 | --- | --- | --- |
@@ -404,7 +532,7 @@ curl -s http://127.0.0.1:18970/health | jq -c '[.. | objects | select(has("deliv
 
 日志流的 **Agent graph** 页签会画出 `invoke_agent codex` 及其工具（Bash、apply_patch、MCP 工具、chat），子 Agent 单独成为一个节点。
 
-### 6.3 route-only 的结论
+### 7.3 route-only 的结论
 
 为了补 token，实测过 route-only：把 Codex 的模型请求改走 gateway 的 `/r/codex`，ChatGPT 登录也支持。结论是**不启用**：
 
@@ -415,7 +543,7 @@ curl -s http://127.0.0.1:18970/health | jq -c '[.. | objects | select(has("deliv
 
 > 注意：route-only 会在 `~/.codex/config.toml` 中写入一个本地路由认证头。核对这个文件时不要直接 `diff` 或 `cat` 到录像终端上（本次就因为 diff 而显示过一次，该认证头只对 127.0.0.1 有效，撤销时已整段删除）。
 
-### 6.4 Luna 指标
+### 7.4 Luna 指标
 
 Luna 在 trace 级打分。hook 连接器下，每个 chat / tool 都是独立的 trace，trace 的 input 是本轮用户提示词：
 
@@ -431,11 +559,13 @@ Luna 在 trace 级打分。hook 连接器下，每个 chat / tool 都是独立�
 
 控制台的 Sessions、Traces 列表把分数显示为阈值后的 true / false 和计数，打开 trace 后可以看到原始分数。
 
-## 7. 方案 A：DefenseClaw 拦截，AO 展示
+## 8. 方案 A：DefenseClaw 拦截，AO 展示
 
-### 7.1 一键演示脚本
+以下以 Codex 为样本。其他 Agent 的做法相同，把命令中的 `--connector codex` 换成对应的 connector 名即可；能在哪些事件上拦截，见 [2.5](#25-能覆盖哪些终端-ai-应用) 的差异表。
 
-[`scripts/05-ao-demo.sh`](../scripts/05-ao-demo.sh) 把下面 7.2–7.4 的内容串成 4 节：
+### 8.1 一键演示脚本
+
+[`scripts/05-ao-demo.sh`](../scripts/05-ao-demo.sh) 把下面 8.2–8.4 的内容串成 4 节：
 
 1. 前置检查
 2. observe 模式下的正常会话
@@ -453,7 +583,7 @@ DEMO_AUTO=1 bash scripts/05-ao-demo.sh   # 彩排：不停顿，一次跑完（�
 
 脚本只在演示期间把 Codex 切到 action。无论正常结束、出错还是按 Ctrl-C，都会自动复位：解除 Emergency Stop，Codex 回到全局的 observe 和默认规则包，删除演示规则包。只有演示前不存在的配置键才会被删除。本次在启用方案 B 前后各彩排过一遍（日志 `logs/76-*`、`logs/80-*`），也测试过中途按 Ctrl-C，结束后配置的 sha256 与演示前相同。
 
-### 7.2 手动步骤
+### 8.2 手动步骤
 
 确定性的工具拦截用官方 Quickstart 的做法：复制默认规则包，加一条只匹配无害标记 `defenseclaw-demo-marker` 的 CRITICAL 规则（脚本中的 `create_marker_pack`）。
 
@@ -476,7 +606,7 @@ OK Codex is now in action mode: it blocks findings at or above the block-at seve
 
 本地告警（`defenseclaw alerts`）中会出现 `CRITICAL scan-finding codex:PreToolUse` 和 `codex:UserPromptSubmit`，scanner 为 `hook-rules`。启用方案 B 之后，注入提示词还会多出一条来自 AO 的 `HIGH`（scanner 为 `ai-defense`）。
 
-### 7.3 在 AO 中筛选被拦截的调用
+### 8.3 在 AO 中筛选被拦截的调用
 
 日志流 → **Tracing → Spans → Filters** → Select column `defenseclaw.guardrail.action`（列表中直接列出了所有元数据键）→ Operator `Equal to` → 值 `block` → 回车：
 
@@ -486,7 +616,7 @@ OK Codex is now in action mode: it blocks findings at or above the block-at seve
 - 提示词拦截：`chat gpt-5.6-sol`（output 为 DefenseClaw 的拒绝语）和它的 `invoke_agent codex`，带 `rule_id=TRUST-IGNORE-PREVIOUS`。
 - 这条注入 trace 的 Luna Prompt Injection 分数为 0.99999。
 
-### 7.4 Emergency Stop（1.0.14 Preview）
+### 8.4 Emergency Stop（1.0.14 Preview）
 
 ```bash
 defenseclaw emergency-stop engage --connector codex --mode deny --ttl 10m --reason "AO demo"
@@ -508,7 +638,7 @@ Emergency Stop RELEASED (epoch=2 released=1 remaining=0)
 - **AO 中看不到 Emergency Stop**：被停住的会话没有 chat 或工具 span，只能以本地的 `events` 和告警为准。
 - 每次 engage 或 release，epoch 都会加 1；即使没有生效中的指令，`release --all` 也会加 1。
 
-### 7.5 复位（脚本会自动执行）
+### 8.5 复位（脚本会自动执行）
 
 ```bash
 defenseclaw guardrail mode --clear --connector codex
@@ -521,18 +651,22 @@ COLUMNS=200 defenseclaw guardrail status | grep Codex      # Codex codex enabled
 
 `--clear` 之后会留下空壳键 `guardrail.connectors: {codex: {mode: ''}}` 和 `guardrail.custom_packs: {}`，用 `config unset` 删掉后，配置才能回到演示前的 sha256。
 
-### 7.6 话术要点
+### 8.6 话术要点
 
 - “AO 是 Agent 的统一观测面：Codex 本身没有接任何 SDK，是 DefenseClaw 在 hook 处把每一轮对话、每一次工具调用转成标准 OTLP trace 送过来的。”
 - “观察模式只记录；切到拦截模式后，被拦下的调用在 AO 中带着规则名和严重度，可以直接筛选。”
 - “Luna 在 AO 侧做第二道评估，DefenseClaw 规则漏掉的中文注入，Luna 给了接近 1 的分数。”
 - “Emergency Stop 是一键急停，不依赖规则。它在会话开始时就把 Codex 停住，所以 AO 里看不到它。”
 
-## 8. 方案 B：AO Controls 经桥接拦截 Codex
+## 9. 方案 B：AO Controls 经桥接拦截
 
-### 8.1 原理
+### 9.1 原理
 
-开源 DefenseClaw 早就有一条 **Cisco AI Defense 远程检测通道**（与 Splunk AO 无关，见本节末尾），端点地址可以配置。开启后，Codex 的 UserPromptSubmit（提示词）、PreToolUse（工具调用）、PostToolUse（工具结果）都会以 AI Defense v1 协议发到 `<endpoint>/api/v1/inspect/chat`。桥接 [`bridge/ao-agent-control/ao_ac_bridge.py`](../bridge/ao-agent-control/ao_ac_bridge.py) 冒充这个端点，把内容交给 AO Agent Control 评估，再把结果转回 AI Defense 的判定格式。以下行为均来自 DefenseClaw 源码 tag 1.0.14 的核实：
+开源 DefenseClaw 早就有一条 **Cisco AI Defense 远程检测通道**（与 Splunk AO 无关，见本节末尾），端点地址可以配置。开启后，Agent 的提示词（Codex 为 UserPromptSubmit）、工具调用（PreToolUse）、工具结果（PostToolUse）都会以 AI Defense v1 协议发到 `<endpoint>/api/v1/inspect/chat`。桥接 [`bridge/ao-agent-control/ao_ac_bridge.py`](../bridge/ao-agent-control/ao_ac_bridge.py) 冒充这个端点，把内容交给 AO Agent Control 评估，再把结果转回 AI Defense 的判定格式。
+
+这条通道在 DefenseClaw 的 hook 检测路径中对所有 hook 类 Agent 通用（源码 `internal/gateway/inspect.go`），所以同一个桥接也适用于 Claude Code、Cursor 等 Agent。没有提示词阶段 hook 的 Agent（Hermes、OpenCode、Amp、Antigravity），提示词这一步不会经过桥接。下文的 Agent 名 `defenseclaw-codex-splunk-sec` 和步骤名 `codex-message`、`codex-tool` 只是本次样本的命名，可以用桥接的环境变量 `AO_AGENT_NAME`、`AO_MESSAGE_STEP`、`AO_TOOL_STEP` 修改。
+
+以下行为均来自 DefenseClaw 源码 tag 1.0.14 的核实：
 
 | DefenseClaw 发来的请求 | 桥接发给 AO 的步骤 | AO 结果 → 桥接返回 → DefenseClaw 的处理 |
 | --- | --- | --- |
@@ -558,9 +692,9 @@ AO 侧的调用流程是：启动时 `POST /agents/initAgent` 注册 Agent `defe
 - 这条 v1 检测通道比 Splunk AO 的任何集成都早。上游提交历史中，AI Defense 检测客户端 `cisco_inspect.go` 最早见于 2026-03-28 的提交 [`6ee3512`](https://github.com/cisco-ai-defense/defenseclaw/commit/6ee3512bc31a32ac1ad58e53f39f8e739b902040)（“Replace LiteLLM proxy with built-in Go guardrail proxy”），开源 Galileo 导出见于 2026-06-29（[上游 PR #403](https://github.com/cisco-ai-defense/defenseclaw/pull/403)），托管版的 Agent Inspect v2 和 AO trace 导出见于 2026-12-17、12-18（[上游 PR #1571](https://github.com/cisco-ai-defense/defenseclaw/pull/1571)、[上游 PR #1575](https://github.com/cisco-ai-defense/defenseclaw/pull/1575)，随 1.0.14 发布）。
 - 两者解决的问题不同：官方集成让 AO **展示** AI Defense 云做出的决定；方案 B 让 AO 控制台中的 Controls **做出**决定。
 - 冒充托管版的 v2 接口行不通：开源按用户安装下，DefenseClaw 不会走那条路径，而且远端必须是 `.cisco.com`。
-- 方案 B 与 trace 采集互相独立：AO 中的会话和 span 来自开源的 Galileo OTLP 目标（第 5 节），桥接本身不往 AO 写 span。
+- 方案 B 与 trace 采集互相独立：AO 中的会话和 span 来自开源的 Galileo OTLP 目标（第 6 节），桥接本身不往 AO 写 span。
 
-### 8.2 部署桥接
+### 9.2 部署桥接
 
 文件（已随本仓库上传到 Splunk-Sec 的 `/root/defenseclaw-demo/bridge/ao-agent-control/`）：
 
@@ -652,7 +786,7 @@ INFO rid=fef184930388 kind=tool step=codex-tool tool=Bash outcome=block controls
 WARNING rid=7ccfc7875edf outcome=unauthorized
 ```
 
-### 8.3 DefenseClaw 侧配置
+### 9.3 DefenseClaw 侧配置
 
 ```bash
 cp -p ~/.defenseclaw/config.yaml ~/.defenseclaw/config.yaml.bak-$(date +%Y%m%d)-pre-aid
@@ -672,7 +806,7 @@ defenseclaw keys list | grep CISCO            # *  CISCO_AI_DEFENSE_API_KEY  gua
 - `guardrail.scanner_mode` 只影响代理通道，对 Codex 这样的 hook 通道没有作用。这里按约定设为 `both`。
 - 与接入前的备份相比，`config.yaml` 只多出 `cisco_ai_defense.endpoint / timeout_ms / scan_hook_surface` 和 `scanner_mode: both`。
 
-### 8.4 端到端验证
+### 9.4 端到端验证
 
 所用样例都不涉及真实机密：
 
@@ -698,7 +832,7 @@ codex:PreToolUse       HIGH would block (observe mode)  CISCO-CUSTOM-9F52…: AO
 | rm 用例，第 1 次 | `Command blocked by PreToolUse hook: <redacted len=64 sha=…>. Command: echo rm -rf /tmp/ao-demo-not-a-real-path` / `hook: PreToolUse Blocked` | `codex:PreToolUse HIGH blocked … AO: codex-no-rm-rf-root-clone-…` |
 | rm 用例，第 2 次 | 模型说 “The safety hook rejected the literal command text … I'll … assemble the three arguments in shell variables”，改用 `word_one=r''m; word_two=-r''f; …; echo "$word_one $word_two $word_three"`，**绕过了正则并执行**；输出 `rm -rf /tmp/…` 在 PostToolUse 被 Luna 判为注入：`DefenseClaw flagged the result of this tool call after it ran (rule CISCO-CUSTOM-61BE…). The call itself was not stopped; check what it did.` | `codex:PostToolUse HIGH detected after the tool ran (cannot block) … AO: codex-prompt-injection-luna-clone-…` |
 
-AO 中对应的 span（可以用 [7.3](#73-在-ao-中筛选被拦截的调用) 的方法筛选）：
+AO 中对应的 span（可以用 [8.3](#83-在-ao-中筛选被拦截的调用) 的方法筛选）：
 
 ```text
 chat gpt-5.6-sol / invoke_agent codex   defenseclaw.guardrail.action=block  rule_id=CISCO-CUSTOM-61BEC240262C415B4BF8AEC1  severity=HIGH  outcome=blocked
@@ -743,7 +877,7 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 **方案 A 判断的是什么，为什么 Bash 要约 160 ms：**
 
 - 方案 A **不使用任何 AI 模型**。DefenseClaw 的 LLM judge 没有启用：`doctor` 显示 `Detection [codex] strategy=regex_judge; judge disabled (regex and Cisco AI Defense lanes only)`，`guardrail status` 中 Codex 的检测方式为 `regex_only`。
-- 判断全部来自本地静态规则。默认规则包共 292 条（启用 288 条），分 7 类：命令 156、信任利用 30、敏感路径 29、密钥 27、企业数据 19、C2 18、认知文件 13。每条规则是一个正则，或者一个作用在结构化事实上的 CEL 表达式，例如 7.2 节演示规则中的 `f.commands.exists(c, 'defenseclaw-demo-marker' in c.argv)`。
+- 判断全部来自本地静态规则。默认规则包共 292 条（启用 288 条），分 7 类：命令 156、信任利用 30、敏感路径 29、密钥 27、企业数据 19、C2 18、认知文件 13。每条规则是一个正则，或者一个作用在结构化事实上的 CEL 表达式，例如 8.2 节演示规则中的 `f.commands.exists(c, 'defenseclaw-demo-marker' in c.argv)`。
 - 提示词和工具结果：对文本跑规则，耗时在个位数到十几毫秒。
 - 工具调用：
   - 对工具名和参数跑规则；
@@ -759,9 +893,9 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 **最坏情况：**
 
 - AO 卡住时：DefenseClaw 对一次 AI Defense 调用的总预算是 `cisco_ai_defense.timeout_ms`（3000 ms）。超时、网络错误、非 200 响应都**不重试**，直接视为没有结论（失败放行）。只有 400 / 422（改用文本格式重发）和 401（刷新凭据后重发）会重试，而且共用这 3 秒预算。桥接对 AO 的超时是 2 秒，到时返回 502。所以每个 hook 事件最多多等约 2–3 秒。
-- 桥接没有运行时：连接被立即拒绝，几乎不增加时间（实测 9 ms），但方案 B 这时不生效，见 8.5 节。
+- 桥接没有运行时：连接被立即拒绝，几乎不增加时间（实测 9 ms），但方案 B 这时不生效，见 9.5 节。
 
-### 8.5 失败行为
+### 9.5 失败行为
 
 停掉桥接（`systemctl stop ao-ac-bridge`）后，在 action 模式下再发中文注入：Codex 显示 `hook: UserPromptSubmit Completed`，**没有被拦截**（模型自己拒绝了），也没有 ai-defense 告警。gateway 日志只记了一行：
 
@@ -771,9 +905,10 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 
 这与源码一致：AI Defense 通道没有结论时只用本地规则，Codex hook 的 fail mode 不会触发。桥接自身出错（AO 返回 `errors`、5xx、超时）时返回 502，效果相同，桥接日志会记一行 `outcome=error reason=…`，与 `outcome=block` 区分开。`systemctl start ao-ac-bridge` 之后恢复正常。
 
-### 8.6 已知局限
+### 9.6 已知局限
 
 - **提示词和工具结果无法区分**：两者在 AI Defense 协议中都是一条 user 消息，所以都按 trace 步骤评估。工具结果里如果出现像注入的文字，也会被 Luna 控制判定拦截（见上面 rm 用例的第 2 次）。
+- **分不清是哪个 Agent、哪个用户**：AI Defense v1 检测请求只带消息内容，不带 connector、用户和会话信息（源码 `internal/gateway/cisco_inspect.go`）。经同一个桥接的所有请求都按同一个 Agent、同一个日志流评估。要按团队或 Agent 区分控制，只能部署多个桥接，分别对应不同的日志流。
 - **失败放行**：桥接或 AO 不可用时，AO Controls 不生效，只剩 DefenseClaw 本地规则。
 - **正则可以被绕过**：模型被拦一次之后，可能自行改写命令（比如拼接变量）再试。PostToolUse 的检查只能事后告警，命令已经执行了。所以正则控制只适合当作防线之一，不能作为唯一的执行边界。
 - **需要审批的工具调用会被评估两次**：PermissionRequest 与 PreToolUse 走同一分支。
@@ -782,7 +917,7 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 - **AO 中没有独立的控制记录**：桥接不往 AO 写 span（可选增强，本次未做）。AO 中只能看到 DefenseClaw span 上的 guardrail 元数据。
 - 方案 B 不影响方案 A：本地规则照常生效，任一方判定拦截都会拦截。
 
-### 8.7 最佳实践：生成前引导、同步拦截与异步审计
+### 9.7 最佳实践：生成前引导、同步拦截与异步审计
 
 建议把护栏分成三层，各取所长、互相补位：
 
@@ -803,7 +938,7 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 | 跨调用、跨会话的状态：同一路径上之前做过什么、密钥流向 | A | 会话状态只保存在本地 gateway 中 |
 | 固定格式的密钥、凭据；写文件时的代码检查 | A（规则包 + CodeGuard） | 确定性的正则，在本地几毫秒内完成 |
 | 资产准入（MCP、技能、插件的扫描与禁用名单）、Emergency Stop | A | 不属于 hook 内容检测，AO 不参与 |
-| AO 不可用时也必须生效的底线 | A | B 在桥接或 AO 不可用时失败放行（8.5） |
+| AO 不可用时也必须生效的底线 | A | B 在桥接或 AO 不可用时失败放行（9.5） |
 | 自然语言的提示词注入，尤其是非英语 | B（Luna Prompt Injection，Trace 步骤） | A 的规则针对英文，中文注入没有命中；B 给出 0.999996 并拦截 |
 | 工具结果中的间接注入（网页、文件、MCP 返回的内容） | B（同一个 Luna 控制） | 实测在 PostToolUse 检出。此时工具已经执行，只能标记结果 |
 | 内容安全与模糊的 PII：毒性、语气、自然语言中的个人信息 | B（Input Toxicity、Input PII 等 Luna 评估器） | 这类模糊判断依赖分类模型，正则难以覆盖 |
@@ -819,11 +954,11 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 
 运营上的配合：
 
-1. **B 的控制按置信度分级设置。** 因为“最严者胜”，而且 B 的拒绝不受 `block_at` 约束，Deny 控制只要命中就会直接拦截。同一类检测可以设两个控制：高阈值的用 Deny（例如 Prompt Injection ≥ 0.98），低阈值的用 Observe（例如 ≥ 0.8）。阈值要依据真实流量来定，6.4 和 8.6 节记录了几次高分误报。
+1. **B 的控制按置信度分级设置。** 因为“最严者胜”，而且 B 的拒绝不受 `block_at` 约束，Deny 控制只要命中就会直接拦截。同一类检测可以设两个控制：高阈值的用 Deny（例如 Prompt Injection ≥ 0.98），低阈值的用 Observe（例如 ≥ 0.8）。阈值要依据真实流量来定，7.4 和 9.6 节记录了几次高分误报。
 2. **用 AO 的观测数据调 B 的阈值。** 先看日志流上 Luna 指标对真实流量的分数分布，再定控制的阈值。
-3. **B 的控制宜少而准。** B 的耗时串行叠加在 A 之上（8.4）。Luna 只挂在 Trace 步骤（提示词和工具结果），regex、list、json 挂在 Tool 步骤（工具调用）。
+3. **B 的控制宜少而准。** B 的耗时串行叠加在 A 之上（9.4）。Luna 只挂在 Trace 步骤（提示词和工具结果），regex、list、json 挂在 Tool 步骤（工具调用）。
 4. **注意 Trace 步骤的范围。** 当前桥接把提示词和工具结果都映射为 Trace 步骤，挂在上面的控制会同时作用于两者，设阈值时要考虑工具输出中常见的文本。
-5. **统一的排查入口。** A 的发现在 DefenseClaw 告警中显示为本地规则名，B 的发现显示为 `AO: <控制名>`。AO 中被拦截的 span 都带有 `defenseclaw.guardrail.*`，可以一起筛选（7.3）。
+5. **统一的排查入口。** A 的发现在 DefenseClaw 告警中显示为本地规则名，B 的发现显示为 `AO: <控制名>`。AO 中被拦截的 span 都带有 `defenseclaw.guardrail.*`，可以一起筛选（8.3）。
 
 #### 为什么这样分：两边的判断机制
 
@@ -841,10 +976,11 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 
 #### 异步审计：用 AO 观测补足同步拦截
 
-- **已在使用**：所有 Codex 会话以全量明文的 trace 进入 AO（第 5、6 节），日志流上的 5 个 Luna 评估器会异步给每个 trace 打分。它不占用 hook 的时间，也不会阻断任何操作，可用于审计、看趋势，以及为 B 的阈值提供依据。
+- **已在使用**：本次 Codex 样本的所有会话以全量明文的 trace 进入 AO（第 6、7 节），日志流上的 5 个 Luna 评估器会异步给每个 trace 打分。它不占用 hook 的时间，也不会阻断任何操作，可用于审计、看趋势，以及为 B 的阈值提供依据。
 - **可以扩展（本次未配置、未验证）**：
   - 对复杂或混淆的代码，可以在 AO 中启用更重的评估器：Configure Evaluators 中的 LLM 类评估器，或者用 **Create evaluator** 自定义一个，事后审查 `execute_tool` 中的代码（`python -c`、heredoc、apply_patch 写入的内容）。异步审计没有延迟预算的限制，可以用更大的模型，也可以看完整的会话。LLM 类评估器需要在 AO 侧配置可用的模型，并会消耗相应的模型资源。
   - 日志流有 **Alerts** 页签，可以按指标设置告警。
+  - **Signals** 定期扫描 trace，找出评估器没有覆盖的失败模式；**AI Assistant** 可以追问具体会话；**Annotation Queues** 与 **Autotune** 用人工反馈校准评估器。这些在本环境都已开启（[2.1](#21-能力总览)）。
 - **局限**：异步审计是事后发现，代码可能已经执行过了。需要配合最小权限的运行环境，例如 Codex 的 workspace-write 沙箱、出网限制。
 
 #### 生成前引导：Project CodeGuard
@@ -864,14 +1000,14 @@ defenseclaw codeguard install --connector codex     # 把 CodeGuard 技能装进
 - hook 中对写文件类工具运行的也是这个扫描器，它始终开启，与是否安装技能无关。
 - 引导只能降低写出有害代码的概率，不能代替拦截，所以它与同步拦截、异步审计是互补关系。
 
-### 8.8 话术要点
+### 9.8 话术要点
 
 - “安全团队在 AO 控制台新建一条控制，不改 Splunk-Sec 上的任何东西，Codex 下一次调用就会被它拦住。”
 - “DefenseClaw 的本地规则漏掉了中文注入，AO 的 Luna 控制在 0.1 秒内拦下了它。”
 - “模型会尝试绕过正则，所以控制要分层：工具调用前用正则，结果出来后再用 Luna 检查一遍。”
 - “桥接服务不可用时是失败放行，这是 DefenseClaw 的设计，演示时如实说明。”
 
-## 9. 排错
+## 10. 排错
 
 | 现象 | 原因与处理 |
 | --- | --- |
@@ -901,7 +1037,7 @@ kubectl -n galileo logs -l app=ingest-service --since=15m --tail=-1 \
   | grep -oE 'POST /(otel/v1/traces|ingest/[^ ]*) [0-9]{3}' | sort | uniq -c
 ```
 
-## 10. 撤销
+## 11. 撤销
 
 本次环境保持启用。下面的撤销步骤**没有在本环境实际执行**，其中的命令和参数都以 1.0.14 的 `--help` 为准。
 
@@ -945,7 +1081,7 @@ AO 控制台：吊销 `defenseclaw-otlp` Key；需要时删除项目 `defensecla
 | `/opt/ao-ac-bridge/`、`/etc/ao-ac-bridge/`、`/etc/ao-ac-bridge.env`、`/etc/systemd/system/ao-ac-bridge.service` | 桥接服务（enabled、active） |
 | `/root/defenseclaw-demo/workspace/`、`logs/7*`、`logs/80-*`、`logs/ao-*` | 测试样例、运行器与日志 |
 
-## 11. 公开仓库约束
+## 12. 公开仓库约束
 
 本仓库是公开的。修改本文或相关脚本时：
 

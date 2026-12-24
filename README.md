@@ -7,7 +7,7 @@
 3. 准备并彩排了两套演示，内容都是 **本地 AI 资产发现** 和 **AI 供应链扫描（技能 / 插件 / MCP 服务器）**，都以 DefenseClaw 自带的终端界面（TUI）为主画面：
    - **快速演示（3~5 分钟）**：给时间有限的技术决策者，一个屏幕、全程只按回车；
    - **完整演示（约 20 分钟）**：给安全和平台团队，逐个面板讲解（另备纯命令行版本）；
-4. 把 DefenseClaw 守护的 Codex CLI 的行为以 trace 送进同一机房内网的 **Splunk AO On-prem**，并实现 **Agent Control**：方案 A 由 DefenseClaw 拦截、AO 展示；方案 B 由本机桥接服务转调 AO Agent Control，让 AO 控制台中的 Controls 直接拦截 Codex。
+4. 把 DefenseClaw 守护的 AI Agent 的行为以 trace 送进同一机房内网的 **Splunk AO On-prem**，并实现 **Agent Control**：方案 A 由 DefenseClaw 拦截、AO 展示；方案 B 由本机桥接服务转调 AO Agent Control，让 AO 控制台中的 Controls 直接拦截 Agent 的动作。本次以 Codex CLI 为样本完成接入和测试，做法适用于 DefenseClaw 支持的其他 Agent。
 
 > DefenseClaw 是 Cisco AI Defense 开源的 AI 编码 Agent 防护工具：发现机器上的 AI 资产、扫描技能和 MCP 服务器、在工具调用前做策略判断，并留下审计记录。官网：<https://cisco-ai-defense.github.io/defenseclaw/>
 
@@ -36,7 +36,7 @@
 | [docs/quick-demo.md](docs/quick-demo.md) | **快速演示（3~5 分钟）**：面向技术决策者的设计思路、准备步骤、时间轴、逐字稿、意外预案、常见问题 |
 | [docs/demo-guide.md](docs/demo-guide.md) | **完整演示指南（TUI 版，约 20 分钟）**：双标签页布局、每一步的按键、真实 TUI 画面、中文话术、问答预案 |
 | [docs/demo-guide-cli.md](docs/demo-guide-cli.md) | 演示指南（纯命令行备用版）：屏幕太小或需要纯文本输出时使用 |
-| [docs/splunk-ao-integration.md](docs/splunk-ao-integration.md) | **DefenseClaw → Splunk AO On-prem**：能看到什么、AO 侧与 Splunk-Sec 侧的手动步骤、span 覆盖矩阵、方案 A / B 的演示与验证、排错、撤销 |
+| [docs/splunk-ao-integration.md](docs/splunk-ao-integration.md) | **DefenseClaw → Splunk AO On-prem**：为什么要集成 AO、集成后的能力、能覆盖哪些终端 AI 应用（含思科的其他方案）、token 与成本统计、AO 侧与 Splunk-Sec 侧的手动步骤（以 Codex 为样本）、span 覆盖矩阵、方案 A / B 的演示与验证、排错、撤销 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 常见问题、虚机重启后怎么办、复位、卸载新版、回到旧版 |
 
 ## 演示当天
@@ -75,7 +75,7 @@ cd /root/defenseclaw-demo && bash scripts/04-reset-demo.sh && bash scripts/03-de
 cd /root/defenseclaw-demo && bash scripts/05-ao-demo.sh     # 4 节：前置检查 / observe / action 拦截 / Emergency Stop；结束或 Ctrl-C 时自动复位
 ```
 
-方案 B（AO 控制台中的 Controls 拦截 Codex）的演示步骤和话术见 [docs/splunk-ao-integration.md 第 8 节](docs/splunk-ao-integration.md#8-方案-bao-controls-经桥接拦截-codex)。
+方案 B（AO 控制台中的 Controls 拦截 Codex）的演示步骤和话术见 [docs/splunk-ao-integration.md 第 9 节](docs/splunk-ao-integration.md#9-方案-bao-controls-经桥接拦截)。
 
 ![AO：按 defenseclaw.guardrail.action = block 筛出被拦截的调用](docs/images/ao/03-filter-blocked.png)
 

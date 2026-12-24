@@ -201,6 +201,6 @@ Hook fail modes closed for the install until the gateway starts: codex
 | `config.yaml` | 升级前后字节一致（`cmp` 与备份比较） |
 | `defenseclaw status` | Codex mode=observe RUNNING；Model routing disabled |
 
-1.0.14 新增了 `defenseclaw emergency-stop`（子命令 `engage`、`status`、`events`、`list`、`release`、`resync`），用法见 [splunk-ao-integration.md 的 7.4](splunk-ao-integration.md#74-emergency-stop1014-preview)。出问题时可以用 `defenseclaw rollback` 回到 1.0.13。
+1.0.14 新增了 `defenseclaw emergency-stop`（子命令 `engage`、`status`、`events`、`list`、`release`、`resync`），用法见 [splunk-ao-integration.md 的 8.4](splunk-ao-integration.md#84-emergency-stop1014-preview)。出问题时可以用 `defenseclaw rollback` 回到 1.0.13。
 
 下一步：[演示指南 →](demo-guide.md)
