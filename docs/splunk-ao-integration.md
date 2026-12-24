@@ -782,7 +782,89 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 - **AO 中没有独立的控制记录**：桥接不往 AO 写 span（可选增强，本次未做）。AO 中只能看到 DefenseClaw span 上的 guardrail 元数据。
 - 方案 B 不影响方案 A：本地规则照常生效，任一方判定拦截都会拦截。
 
-### 8.7 话术要点
+### 8.7 最佳实践：生成前引导、同步拦截与异步审计
+
+建议把护栏分成三层，各取所长、互相补位：
+
+| 层次 | 时机 | 手段 | 作用 |
+| --- | --- | --- | --- |
+| 生成前引导 | Agent 规划和编写代码时 | Project CodeGuard 技能 | 让模型默认写出安全的代码，从源头减少需要拦截的情况 |
+| 同步拦截 | 每个 hook：提示词、工具调用前、工具结果 | 方案 A（DefenseClaw 本地规则）+ 方案 B（AO Agent Control），按“最严者胜”合并 | 在动作发生之前拦下高置信度的危险行为 |
+| 异步审计 | trace 送达 AO 之后 | AO 日志流上的评估器（本次启用了 5 个 Luna 指标）、筛选与告警 | 不增加 hook 延迟；补足同步拦截判断不了的语义问题，供人工复核，也用来调整方案 B 的阈值 |
+
+#### 同步拦截：方案 A 与方案 B 的分工
+
+原则：**方案 A 负责确定性的、需要理解命令的、依赖本机上下文的、必须离线可用的护栏；方案 B 负责语义类的、跨语言的、组织特有的、需要集中管理和经常调整的护栏。**
+
+| 规则类型 | 放在 | 理由（本次实测或源码依据） |
+| --- | --- | --- |
+| 危险 shell 命令：破坏性删除、`curl … \| sh`、`base64 -d \| sh`、反弹 shell、持久化（cron、systemd、`authorized_keys`）、提权（sudo、sudoers）、关闭安全控制、云和 K8s 高危操作 | A | A 基于 shell 语法树判断真正执行的命令，默认规则包已覆盖（命令类 156 条）。B 的 regex 只看原始文本：`echo rm -rf …` 被误报，`r''m` 拼接后又漏判 |
+| 依赖本机环境的规则：敏感路径（`~/.ssh`、`~/.aws`）、工作区边界、软链接、DefenseClaw 自我保护、Agent 配置文件 | A | 需要本机的当前目录、home 和文件系统信息，AO 远程看不到 |
+| 跨调用、跨会话的状态：同一路径上之前做过什么、密钥流向 | A | 会话状态只保存在本地 gateway 中 |
+| 固定格式的密钥、凭据；写文件时的代码检查 | A（规则包 + CodeGuard） | 确定性的正则，在本地几毫秒内完成 |
+| 资产准入（MCP、技能、插件的扫描与禁用名单）、Emergency Stop | A | 不属于 hook 内容检测，AO 不参与 |
+| AO 不可用时也必须生效的底线 | A | B 在桥接或 AO 不可用时失败放行（8.5） |
+| 自然语言的提示词注入，尤其是非英语 | B（Luna Prompt Injection，Trace 步骤） | A 的规则针对英文，中文注入没有命中；B 给出 0.999996 并拦截 |
+| 工具结果中的间接注入（网页、文件、MCP 返回的内容） | B（同一个 Luna 控制） | 实测在 PostToolUse 检出。此时工具已经执行，只能标记结果 |
+| 内容安全与模糊的 PII：毒性、语气、自然语言中的个人信息 | B（Input Toxicity、Input PII 等 Luna 评估器） | 这类模糊判断依赖分类模型，正则难以覆盖 |
+| 组织特有、经常变化的策略：项目代号、客户名、内部主机名的禁用词；禁止使用的 MCP 工具名单；结构化工具参数的约束 | B（regex、list、json 控制，Tool 步骤） | 在 AO 控制台集中修改，所有接入同一日志流的主机立即生效，不用逐台改规则包 |
+| 新策略试运行 | B（控制的 Action 先设为 Observe） | 桥接把它映射为告警，可以先观察命中情况和误报，再改为 Deny |
+
+不建议的做法：
+
+- **在 B 里重写 shell 危险命令规则**：精度不如 A，还与 A 重复，并且多出约 15 ms。
+- **在 B 里使用 `llm` 类控制**：一次约 21 秒，超过 DefenseClaw 的 3 秒超时。
+- **用 A 承载组织特有、经常变化的策略**：每台主机都要改规则包，而且规则包有摘要锁定（pin），维护成本高。
+- **把 B 当作底线防护**：B 失败时放行，A 才是兜底。
+
+运营上的配合：
+
+1. **B 的控制按置信度分级设置。** 因为“最严者胜”，而且 B 的拒绝不受 `block_at` 约束，Deny 控制只要命中就会直接拦截。同一类检测可以设两个控制：高阈值的用 Deny（例如 Prompt Injection ≥ 0.98），低阈值的用 Observe（例如 ≥ 0.8）。阈值要依据真实流量来定，6.4 和 8.6 节记录了几次高分误报。
+2. **用 AO 的观测数据调 B 的阈值。** 先看日志流上 Luna 指标对真实流量的分数分布，再定控制的阈值。
+3. **B 的控制宜少而准。** B 的耗时串行叠加在 A 之上（8.4）。Luna 只挂在 Trace 步骤（提示词和工具结果），regex、list、json 挂在 Tool 步骤（工具调用）。
+4. **注意 Trace 步骤的范围。** 当前桥接把提示词和工具结果都映射为 Trace 步骤，挂在上面的控制会同时作用于两者，设阈值时要考虑工具输出中常见的文本。
+5. **统一的排查入口。** A 的发现在 DefenseClaw 告警中显示为本地规则名，B 的发现显示为 `AO: <控制名>`。AO 中被拦截的 span 都带有 `defenseclaw.guardrail.*`，可以一起筛选（7.3）。
+
+#### 为什么这样分：两边的判断机制
+
+以下依据 DefenseClaw 1.0.14 源码和官方文档。
+
+- **方案 A 不使用 AI 模型。**
+  - shell 命令用 `mvdan.cc/sh/v3` 解析成**抽象语法树**（`internal/shellparse`），再由 190 多个事实提取器（`internal/actionfacts`）得出真正执行的命令和参数、读写删的路径、网络动作等事实。规则是作用在这些事实上的 CEL 表达式，或者正则。
+  - Python **没有完整的语法树**：只做字符串和注释遮蔽（`internal/pythoninert`），用一个小语法证明 `python -c` 只读，再加正则。不能证明安全的代码一律按“不确定”处理。
+  - 写文件时的 CodeGuard 检查是逐行正则。
+- **方案 B 的控制类型**：regex、list、json、sql 作用于原始文本；luna 是 AO 集群中的小模型分类器；llm 太慢，不适合同步拦截。B 在远端执行，不可用时失败放行。
+- **DefenseClaw 自己的模型层**（Cascade 中的 decision model 和 LLM judge）在本环境中都没有启用。
+  - decision model（例如 OpenJev / Jev）只做一次前向计算、读取选项概率，不进行推理。官方文档也写明它区分恶意和正常技能的能力不足。OpenJev 权重的许可是 CC BY-NC 4.0。
+  - LLM judge 对 hook 连接器只在 action 模式下工作，每次会增加约 1–3 秒。
+  - 因此，对复杂或混淆代码的语义判断，同步拦截这一层并没有可靠的手段。下面的异步审计和生成前引导正是补这个缺口。
+
+#### 异步审计：用 AO 观测补足同步拦截
+
+- **已在使用**：所有 Codex 会话以全量明文的 trace 进入 AO（第 5、6 节），日志流上的 5 个 Luna 评估器会异步给每个 trace 打分。它不占用 hook 的时间，也不会阻断任何操作，可用于审计、看趋势，以及为 B 的阈值提供依据。
+- **可以扩展（本次未配置、未验证）**：
+  - 对复杂或混淆的代码，可以在 AO 中启用更重的评估器：Configure Evaluators 中的 LLM 类评估器，或者用 **Create evaluator** 自定义一个，事后审查 `execute_tool` 中的代码（`python -c`、heredoc、apply_patch 写入的内容）。异步审计没有延迟预算的限制，可以用更大的模型，也可以看完整的会话。LLM 类评估器需要在 AO 侧配置可用的模型，并会消耗相应的模型资源。
+  - 日志流有 **Alerts** 页签，可以按指标设置告警。
+- **局限**：异步审计是事后发现，代码可能已经执行过了。需要配合最小权限的运行环境，例如 Codex 的 workspace-write 沙箱、出网限制。
+
+#### 生成前引导：Project CodeGuard
+
+[Project CodeGuard](https://github.com/cosai-oasis/project-codeguard) 是一个开源、与模型无关的安全规则框架，最初在 Cisco 开发，现由 CoSAI（OASIS）托管。它在 AI 编码 Agent 规划、编写和审查代码时提供安全指引，覆盖密码学、输入校验（SQL 注入、XSS、命令注入）、认证授权、供应链、云与容器、数据保护等方面，让模型默认写出安全的代码。
+
+DefenseClaw 1.0.14 自带了可选的安装命令，作用只是把内置的 CodeGuard 资产复制到 Agent 的目录中：
+
+```bash
+defenseclaw codeguard status --connector codex
+# CodeGuard skill [codex]: missing /root/.agents/skills/codeguard        （本次的实际输出：未安装）
+defenseclaw codeguard install --connector codex     # 把 CodeGuard 技能装进 Codex 的技能目录（本次未执行）
+```
+
+- Codex 只支持技能形式。规则文件形式（`--target rule`）只支持 Cursor、GitHub Copilot 和 Devin，对 Codex 执行时会显示 `codex has no rule install target`。
+- DefenseClaw 还内置了一个 CodeGuard **静态扫描器**。它与上面的技能是两回事：技能是给模型看的安全指引，扫描器是 DefenseClaw 自己维护的正则规则。扫描器可以离线扫描已写好的代码：`defenseclaw-gateway scan code <路径>`，检查硬编码密钥、不安全的 exec 调用、SQL 注入、弱加密、路径穿越等，支持 Python、JS/TS、Go、Java、Ruby、PHP、Shell、YAML、JSON、XML、C/C++ 和 Rust。
+- hook 中对写文件类工具运行的也是这个扫描器，它始终开启，与是否安装技能无关。
+- 引导只能降低写出有害代码的概率，不能代替拦截，所以它与同步拦截、异步审计是互补关系。
+
+### 8.8 话术要点
 
 - “安全团队在 AO 控制台新建一条控制，不改 Splunk-Sec 上的任何东西，Codex 下一次调用就会被它拦住。”
 - “DefenseClaw 的本地规则漏掉了中文注入，AO 的 Luna 控制在 0.1 秒内拦下了它。”
