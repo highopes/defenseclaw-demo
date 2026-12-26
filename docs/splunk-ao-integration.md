@@ -185,7 +185,68 @@ AO 本身不接触终端，可观测和 Agent Control 都要经过终端上的 D
 
 **建议**：看组织级的 AI 编码工具成本和采用率，用 AO Tokenomics（SaaS 已发布，On-prem 需要先开通）；要把 token 和单次调用对应起来，用 route-only 或代理类 Agent，把 DefenseClaw 的用量记录送进 Splunk；两者都不行的，宁可留空，也不要估算 token。
 
-### 2.7 最佳实践：本地部署组件的整体分工
+### 2.7 可观测：DefenseClaw 与 AI 网关接入 AO 的区别
+
+除了 DefenseClaw，自建的 AI 网关（如 Higress、LiteLLM、CLIProxyAPI）也能把经过它的模型调用写成 trace 送进 AO。两者所处的位置不同，送进 AO 的内容和身份分辨率也不同。DefenseClaw 一侧依据前文实测（Codex 样本）和 1.0.14 的官方文档与源码；网关一侧依据各产品文档，未在本环境实测。两者在护栏上如何分工，见 [2.8](#28-最佳实践本地部署组件的整体分工)。
+
+下表中，✅ 表示理论上能做到，❌ 表示做不到；⚠️ 表示有需要注意的前提，或未经实测。
+
+#### 功能对比
+
+| 方面 | DefenseClaw → AO | AI 网关 → AO |
+| --- | --- | --- |
+| 接入方式 | ✅ Galileo OTLP 目标，配置即可（第 [6](#6-splunk-sec-侧手动步骤trace-采集) 节） | ✅ ⚠️ 要由网关插件按 AO 能索引的格式生成 trace，一般需要自行开发或适配 |
+| 覆盖的客户端 | DefenseClaw 支持且已安装的 Agent（[2.5](#25-能覆盖哪些终端-ai-应用)） | 所有把 base URL 指向网关的客户端，包括 DefenseClaw 不支持的 IDE 插件、聊天客户端和自研应用 |
+| span 种类 | ✅ agent、llm、tool 三类（[7.1](#71-span-家族)） | ✅ ⚠️ 原生只有模型调用（llm）。工具 span 只能从回答中的工具调用合成，代表“模型提出”，不代表“实际执行” |
+| 每一步模型调用的完整输入输出 | ❌ hook 类 Agent 每轮只有一个 chat span，只含本轮提示词和最终回答 | ✅ 每次调用都有：系统提示词、历史、工具结果和完整回答 |
+| 工具的实际执行：参数、结果、是否被拦 | ✅ | ❌ 只看到模型提出的参数，以及下一次请求中回传给模型的结果；不知道是否真的执行、执行了多久 |
+| 护栏决定 | ✅ DefenseClaw 的决定写在 span 的元数据上（[8.3](#83-在-ao-中筛选被拦截的调用)） | ✅ ⚠️ 只有网关自己的决定，要由插件写入 |
+| 会话（Sessions 视图） | ✅ `gen_ai.conversation.id` 就是 Agent 自己的 session id | ✅ ⚠️ 要从客户端的请求头中提取。Codex 上游代码会带 `session-id`、`thread-id`，其他客户端各不相同；提取不到时，每次调用都是一条孤立的 trace |
+| 子 Agent 层级 | ✅ 父 Agent、根 Agent、层级深度；Agent graph 中子 Agent 单独成节点 | ✅ ⚠️ 只能借客户端的请求头还原，如 Codex 的 `x-openai-subagent`、`x-codex-parent-thread-id`；0.153.4 是否已发送这些头，未验证 |
+| Agent graph 中的工具节点 | ✅ | ❌ |
+| token 与成本 | ❌ hook 类 Agent 没有（[2.6](#26-token-与成本统计)） | ✅ 每次调用的 token，AO 可据此计算成本 |
+| 模型名与 provider | ✅ | ✅ |
+| 每次调用的延迟、错误码、重试 | ❌ ⚠️ hook 拿不到（推断） | ✅ |
+| Luna 等评估器能看到的内容 | trace 的 input 是本轮提示词；工具单独形成的 trace 没有 input（[7.4](#74-luna-指标)） | ✅ ⚠️ 每次模型调用的完整输入，工具结果中的注入也在其中（推断，取决于插件怎样组织 trace） |
+| 终端 | ✅ ⚠️ trace 由终端上的 DefenseClaw 发出；span 中带哪些主机属性，未核对 | ✅ ⚠️ 只有来源 IP，经过 NAT 或 VPN 时不准 |
+
+#### 身份分辨率
+
+**DefenseClaw 的用户身份来自操作系统**，与 API 凭据无关。送进 AO 的元数据键：
+
+- `user.id`（uid 或 SID）、`defenseclaw.user.name`；
+- `defenseclaw.user.domain`、`defenseclaw.user.directory`；
+- `defenseclaw.user.principal`，只在开启 `ai_discovery.include_user_principal` 时发送；
+- `defenseclaw.user.principal.assurance`，标明身份是 `verified` 还是 `claimed`。
+
+它的分辨率止于操作系统账号：多人共用一个账号时分不出人。本环境就是这样：大家经 JumpServer 都以 `root` 登录 Splunk-Sec，AO 中的用户都是 `root`。DefenseClaw 本机掌握的 SSH 客户端地址和 Kerberos 主体，官方明确不发给 Galileo。
+
+Agent 身份上，DefenseClaw 有 connector 名（如 `codex`）和稳定的 `defenseclaw.agent.identity.id`（`agt-` 开头），子 Agent 各有自己的 ID。
+
+**AI 网关的身份来自调用方出示的凭据**，分辨率取决于认证方式。网关接入 Keycloak 时：
+
+| 网关的认证方式 | 用户 | Agent | 可信度与前提 |
+| --- | --- | --- | --- |
+| 共用的静态 Key | ❌ 只能到团队或应用 | ❌ ⚠️ 只能看 User-Agent，可以伪造 | — |
+| 按人发放的静态 Key：经 Keycloak 登录的自助门户签发，网关把每个 Key 对应到用户 | ✅ 到人 | ✅ ⚠️ 按 Agent 分别发 Key 时，能到 Agent 类型 | Key 可能被转借，可信度取决于 Key 的管理；所有客户端都支持 |
+| Keycloak 签发的用户令牌：OIDC 设备码或授权码流程，短期访问令牌，自动刷新 | ✅ 到人，并带组和角色（`sub`、`preferred_username`，`groups` 需配置映射器），可以强制多因素认证 | ✅ ⚠️ 每类 Agent 在 Keycloak 中注册为一个客户端，令牌的 `azp` 标明是哪个客户端，从而能到 Agent 类型。命令行 Agent 是公共客户端，不持有密钥，别的程序也能用它的 client_id 登录，所以 Agent 类型只算声明 | 用户身份可信度高。客户端要能定期换取新令牌：Claude Code 可用 `apiKeyHelper` 调用脚本取令牌；Codex 上游代码支持自定义 provider 的 `auth.command`，默认每 5 分钟或遇到 401 时重新执行，0.153.4 是否已包含，未验证。只支持静态 Key 的客户端（多数 IDE 插件）用不了这种方式 |
+| 令牌交换（RFC 8693）：Agent 代表用户取得令牌 | ✅ 到人 | ✅ ⚠️ 到 Agent 服务：令牌的 `act` 声明标明代用户行事的一方 | Keycloak 26.2 起默认启用标准令牌交换，委托（`act` 声明）仍是 Preview 功能。需要 Agent 或其运行平台实现这一流程，多见于服务端的 Agent 平台，终端上的编码 Agent 基本不支持 |
+
+- Higress 的 JWT 认证插件可以用 `claims_to_headers` 把令牌中的字段写成请求头，trace 插件再把它们写成 AO 中可筛选的元数据，如 `user.id`。
+- 无论用哪种认证方式，凭据最多区分到 Agent 类型或 Agent 服务；Agent 实例和子 Agent 层级仍要靠客户端的请求头。
+
+#### 结论
+
+- **用户**：网关接入 Keycloak 并使用用户令牌时，用户的分辨率和可信度可以达到甚至超过 DefenseClaw：身份来自统一目录，带组和角色，可以强制多因素认证，也不受共用操作系统账号的影响。按人发放静态 Key 时也能到人，但可信度取决于 Key 的管理。
+- **Agent**：DefenseClaw 明显更细，有 Agent 类型、稳定的实例 ID、子 Agent 层级和工具的实际执行。网关的凭据最多到 Agent 类型（令牌交换时到 Agent 服务），实例和层级要靠各家客户端的请求头。
+- **内容**：网关有每一步模型调用的完整上下文和 token；DefenseClaw 有工具的实际执行和本机的护栏决定。两者互补。
+- **两者都有时**：
+  - 以 DefenseClaw 的 trace 作为“谁在哪台终端上做了什么”的主记录。
+  - 网关的 trace 发到单独的日志流，补上 token 和完整上下文（[2.8](#28-最佳实践本地部署组件的整体分工)）。
+  - 两边按会话 ID 关联，例如 Codex 的 `session-id` 对应 AO 中的 `gen_ai.conversation.id`，未验证。
+  - 网关写进 trace 的 Keycloak 用户，还能用来确认共用操作系统账号时每个会话实际属于谁。
+
+### 2.8 最佳实践：本地部署组件的整体分工
 
 本节回答：下面四类组件都部署在本地时，AI 护栏怎样分工，才能覆盖尽量全、整体延迟尽量低；这样分工之后，能覆盖多少 AI 安全需求。
 
@@ -300,7 +361,7 @@ flowchart LR
    | 按 Agent、按终端单独发放的凭据 | 中 | 适用于所有 hook 类 Agent。凭据写在 Agent 的配置中，可能被拷到不受保护的客户端里冒用，所以要与 DefenseClaw 一起由 MDM 下发，并做事后核对 |
    | 静态请求头（如 Codex 的 `http_headers`）、User-Agent、来源 IP | 低 | 任何客户端都能伪造，同一台机器上也可能有不受保护的客户端，只能作为附加条件 |
 
-   凭据按 Agent 发放，网关才能按上一节的表，为不同 Agent 选择要补的检查项。
+   凭据按 Agent 发放，网关才能按前面“hook 覆盖与网关补位”中的表，为不同 Agent 选择要补的检查项。
 
 2. **其他客户端也经过网关**，用另一组凭据，网关对它们做全部检查。
 3. **SWA 收敛路径**：只放行网关访问模型服务的 API，终端直连模型 API 一律阻止；未批准的生成式 AI 应用直接阻止，已批准的网页版 AI 只做应用级控制和 DLP。
@@ -312,7 +373,7 @@ flowchart LR
 - **Higress**：插件可以按路由、域名、服务分别配置（`matchRules`），Key 认证在路由级用 `allow` 限定可访问的调用方。为两组凭据各建一条路由，分别配置 Agent Control 插件。官方的 `ai-security-guard` 插件后端是阿里云内容安全，默认只检查 `messages` 中的最后一条；要调用 AO Agent Control，需要自己写 Wasm 插件，逻辑可以参照本仓库的桥接。Codex 使用 Responses API（`input` 数组），自写插件要按这种格式解析，并取出本次请求中新增的全部工具输出。
 - **CLIProxyAPI**：插件机制提供请求拦截（选择凭证前后各一次）和响应、流式 chunk 拦截，能读到请求头和请求体。文档没有说明插件能否直接拒绝请求、能否拿到客户端用的是哪个凭据，要看源码确认。它主要用于把订阅账号转成 API，企业使用前要先确认各厂商的服务条款。
 - **AO 中的配置**：网关使用单独的 Agent 名和日志流，Controls 要分别绑定到终端和网关两个日志流。同一个控制能否同时绑定两个日志流，**未验证**。
-- **trace 去重**：受保护流量的 trace 只由 DefenseClaw 送进 AO，网关只发送非受保护流量的 trace。想用网关的 token 数据补上 [2.6](#26-token-与成本统计) 的缺口时，把受保护流量的 trace 发到另一个不启用评估器的日志流，避免同一段对话被评估两次。
+- **trace 去重**：受保护流量的 trace 只由 DefenseClaw 送进 AO，网关只发送非受保护流量的 trace。想用网关的 token 数据补上 [2.6](#26-token-与成本统计) 的缺口时，把受保护流量的 trace 发到另一个不启用评估器的日志流，避免同一段对话被评估两次。两者的 trace 各有什么，见 [2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)。
 - **网关拦截时的表现**：网关拦下模型请求后，各 Agent 是报错、重试还是结束本轮，需要逐个实测。
 
 #### 能否覆盖 AI 安全的一般需求
@@ -336,7 +397,7 @@ flowchart LR
 | 供应链：MCP 服务器、技能、插件 | ✅ | DefenseClaw 扫描并准入 |
 | 供应链：模型文件 | ❌ | DefenseClaw 只做发现，不扫描 |
 | 模型自身的安全：后门、投毒、越狱稳健性评测与红队测试 | ❌ | 这组方案不提供。AO 的 Experiments 能用数据集比较模型和提示词，但不是安全红队测试 |
-| 身份与归属 | ✅ ⚠️ | DefenseClaw 记录本机用户，网关按凭据识别调用方；方案 B 的评估请求不带身份（[9.6](#96-已知局限)）；跨组件的关联只能靠会话 ID 和时间 |
+| 身份与归属 | ✅ ⚠️ | DefenseClaw 记录本机的操作系统账号；网关按凭据识别调用方，接入 Keycloak 并使用用户令牌时能到人（[2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)）；方案 B 的评估请求不带身份（[9.6](#96-已知局限)）；跨组件的关联只能靠会话 ID 和时间 |
 | 可观测与审计 | ✅ | AO 保存 trace；DefenseClaw、网关和 SWA 的日志送进 Splunk |
 | 质量与可靠性 | ✅ ⚠️ | AO 异步评估；未在 DefenseClaw 的 trace 上验证，hook 类 Agent 的 trace 形态也有限制（[2.1](#21-能力总览)） |
 | 成本与配额 | ✅ ⚠️ | 网关能计量 token、设置配额；直连厂商的 Agent 没有这部分数据（[2.6](#26-token-与成本统计)） |
@@ -1087,7 +1148,7 @@ DefenseClaw 1.0.14 的源码（`internal/gateway/inspect.go`）对每个 hook �
 
 ### 9.7 最佳实践：生成前引导、同步拦截与异步审计
 
-> 本节假设受保护 Agent 的模型流量不经过 AI 网关。如果另有接入 AO 的 AI 网关，并且这些流量经过它，语义检查的分工会有变化，见 [2.7](#27-最佳实践本地部署组件的整体分工)。
+> 本节假设受保护 Agent 的模型流量不经过 AI 网关。如果另有接入 AO 的 AI 网关，并且这些流量经过它，语义检查的分工会有变化，见 [2.8](#28-最佳实践本地部署组件的整体分工)。
 
 建议把护栏分成三层，各取所长、互相补位：
 
