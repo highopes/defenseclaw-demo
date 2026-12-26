@@ -191,24 +191,31 @@ AO 本身不接触终端，可观测和 Agent Control 都要经过终端上的 D
 
 下表中，✅ 表示理论上能做到，❌ 表示做不到；⚠️ 表示有需要注意的前提，或未经实测。
 
+**判断标准**：
+
+- AO 不开源，控制台的视图不能定制，只能按 AO 认得的 span 结构送数据，用它现有的视图呈现：Sessions、trace 树、Agent graph、元数据的显示与筛选、评估器。
+- DefenseClaw 本身也是把 hook 事件合成为 span 再交给 AO；它为 AO 生成 span 的投影配置（`galileo-rich-v2`）是开源的。网关同样要开发桥接：只要网关拿得到相应的数据，桥接就能照着 DefenseClaw 的结构合成 span，让 AO 用现成视图呈现，这类项标为 ✅ ⚠️；网关根本拿不到数据的，才是 ❌。
+- AO 会按 `gen_ai.conversation.id` 把多条 trace 聚成一个会话，任何元数据键都能显示和筛选。这两点已在本环境用 DefenseClaw 的数据实测（第 [7](#7-span-覆盖矩阵与-luna-指标) 节、[8.3](#83-在-ao-中筛选被拦截的调用)）。
+- DefenseClaw 一列标为 ✅ 的项，都已在本环境用 Codex 样本实测；只有 Agent graph 中父子 Agent 之间是否有连线，未核对。
+
 #### 功能对比
 
 | 方面 | DefenseClaw → AO | AI 网关 → AO |
 | --- | --- | --- |
-| 接入方式 | ✅ Galileo OTLP 目标，配置即可（第 [6](#6-splunk-sec-侧手动步骤trace-采集) 节） | ✅ ⚠️ 要由网关插件按 AO 能索引的格式生成 trace，一般需要自行开发或适配 |
+| 接入方式 | ✅ Galileo OTLP 目标，配置即可（第 [6](#6-splunk-sec-侧手动步骤trace-采集) 节） | ✅ ⚠️ 要开发桥接（网关插件），按 AO 能索引的格式生成 trace |
 | 覆盖的客户端 | DefenseClaw 支持且已安装的 Agent（[2.5](#25-能覆盖哪些终端-ai-应用)） | 所有把 base URL 指向网关的客户端，包括 DefenseClaw 不支持的 IDE 插件、聊天客户端和自研应用 |
-| span 种类 | ✅ agent、llm、tool 三类（[7.1](#71-span-家族)） | ✅ ⚠️ 原生只有模型调用（llm）。工具 span 只能从回答中的工具调用合成，代表“模型提出”，不代表“实际执行” |
+| span 种类：agent、llm、tool | ✅（[7.1](#71-span-家族)） | ✅ ⚠️ 原生只有模型调用（llm）。桥接可以为每次调用合成 agent span；把回答中的工具调用与下一次请求中带同一 `tool_call_id` 的结果配对，合成 tool span。tool span 来自模型提出的调用和回传给模型的结果，不是观察到的实际执行 |
 | 每一步模型调用的完整输入输出 | ❌ hook 类 Agent 每轮只有一个 chat span，只含本轮提示词和最终回答 | ✅ 每次调用都有：系统提示词、历史、工具结果和完整回答 |
-| 工具的实际执行：参数、结果、是否被拦 | ✅ | ❌ 只看到模型提出的参数，以及下一次请求中回传给模型的结果；不知道是否真的执行、执行了多久 |
-| 护栏决定 | ✅ DefenseClaw 的决定写在 span 的元数据上（[8.3](#83-在-ao-中筛选被拦截的调用)） | ✅ ⚠️ 只有网关自己的决定，要由插件写入 |
-| 会话（Sessions 视图） | ✅ `gen_ai.conversation.id` 就是 Agent 自己的 session id | ✅ ⚠️ 要从客户端的请求头中提取。Codex 上游代码会带 `session-id`、`thread-id`，其他客户端各不相同；提取不到时，每次调用都是一条孤立的 trace |
-| 子 Agent 层级 | ✅ 父 Agent、根 Agent、层级深度；Agent graph 中子 Agent 单独成节点 | ✅ ⚠️ 只能借客户端的请求头还原，如 Codex 的 `x-openai-subagent`、`x-codex-parent-thread-id`；0.153.4 是否已发送这些头，未验证 |
-| Agent graph 中的工具节点 | ✅ | ❌ |
+| 工具的实际执行：是否执行、实际耗时、本机是否拦截 | ✅ | ❌ 网关观察不到执行本身，只能从回传给模型的结果推断；耗时只是两次模型请求之间的间隔 |
+| 护栏决定 | ✅ DefenseClaw 的决定写在 span 的元数据上（[8.3](#83-在-ao-中筛选被拦截的调用)） | ✅ ⚠️ 只有网关自己的决定，要由桥接写入；在 AO 中同样以元数据显示和筛选 |
+| 会话（Sessions 视图） | ✅ `gen_ai.conversation.id` 就是 Agent 自己的 session id | ✅ ⚠️ 要由桥接从客户端的请求头中提取会话 ID，写成 `gen_ai.conversation.id`。Codex 上游代码会带 `session-id`、`thread-id`，其他客户端各不相同；提取不到时，每次调用在 AO 中都是一条孤立的 trace |
+| trace 树：Agent 之下的模型与工具 | ✅ 每次模型调用或工具调用各成一条 trace，以 `invoke_agent` 为根 | ✅ ⚠️ 桥接照着 DefenseClaw 的结构，为每次调用合成以 `invoke_agent` 为根的 trace，下挂模型调用和配对出的工具。未验证 |
+| Agent graph：Agent、子 Agent、工具节点 | ✅ ⚠️ Agent、子 Agent 和工具各成节点（[7.2](#72-属性)）；父子 Agent 之间是否有连线，本环境未核对 | ✅ ⚠️ 工具节点同上。子 Agent 节点只对在请求头中带父子关系的客户端可行，如 Codex 的 `x-openai-subagent`、`x-codex-parent-thread-id`（0.153.4 是否发送，未验证）；其他客户端拿不到这部分数据。未验证 |
 | token 与成本 | ❌ hook 类 Agent 没有（[2.6](#26-token-与成本统计)） | ✅ 每次调用的 token，AO 可据此计算成本 |
 | 模型名与 provider | ✅ | ✅ |
-| 每次调用的延迟、错误码、重试 | ❌ ⚠️ hook 拿不到（推断） | ✅ |
-| Luna 等评估器能看到的内容 | trace 的 input 是本轮提示词；工具单独形成的 trace 没有 input（[7.4](#74-luna-指标)） | ✅ ⚠️ 每次模型调用的完整输入，工具结果中的注入也在其中（推断，取决于插件怎样组织 trace） |
-| 终端 | ✅ ⚠️ trace 由终端上的 DefenseClaw 发出；span 中带哪些主机属性，未核对 | ✅ ⚠️ 只有来源 IP，经过 NAT 或 VPN 时不准 |
+| 每次调用的延迟、错误码、重试 | ❌ ⚠️ hook 拿不到（推断） | ✅ ⚠️ 延迟就是 span 的耗时；错误码和重试要写成元数据，因为 AO 不读 OTLP 的状态码（[7.2](#72-属性)） |
+| Luna 等评估器能看到的内容 | trace 的 input 是本轮提示词；工具单独形成的 trace 没有 input（[7.4](#74-luna-指标)） | ✅ ⚠️ 每次模型调用的完整输入，工具结果中的注入也在其中（推断，取决于桥接怎样组织 trace） |
+| 终端 | ✅ ⚠️ trace 由终端上的 DefenseClaw 发出；span 中带哪些主机属性，未核对 | ✅ ⚠️ 只有来源 IP，以元数据显示；经过 NAT 或 VPN 时不准 |
 
 #### 身份分辨率
 
@@ -233,12 +240,13 @@ Agent 身份上，DefenseClaw 有 connector 名（如 `codex`）和稳定的 `de
 | 令牌交换（RFC 8693）：Agent 代表用户取得令牌 | ✅ 到人 | ✅ ⚠️ 到 Agent 服务：令牌的 `act` 声明标明代用户行事的一方 | Keycloak 26.2 起默认启用标准令牌交换，委托（`act` 声明）仍是 Preview 功能。需要 Agent 或其运行平台实现这一流程，多见于服务端的 Agent 平台，终端上的编码 Agent 基本不支持 |
 
 - Higress 的 JWT 认证插件可以用 `claims_to_headers` 把令牌中的字段写成请求头，trace 插件再把它们写成 AO 中可筛选的元数据，如 `user.id`。
-- 无论用哪种认证方式，凭据最多区分到 Agent 类型或 Agent 服务；Agent 实例和子 Agent 层级仍要靠客户端的请求头。
+- 无论用哪种认证方式，凭据最多区分到 Agent 类型或 Agent 服务。Agent 实例和子 Agent 层级仍要靠客户端的请求头；取到之后，可以由桥接合成对应的 span，交给 AO 呈现（见上一张表）。
+- 用户和 Agent 身份在两边都以元数据呈现，在 AO 中都能显示和筛选，呈现方式相同。
 
 #### 结论
 
 - **用户**：网关接入 Keycloak 并使用用户令牌时，用户的分辨率和可信度可以达到甚至超过 DefenseClaw：身份来自统一目录，带组和角色，可以强制多因素认证，也不受共用操作系统账号的影响。按人发放静态 Key 时也能到人，但可信度取决于 Key 的管理。
-- **Agent**：DefenseClaw 明显更细，有 Agent 类型、稳定的实例 ID、子 Agent 层级和工具的实际执行。网关的凭据最多到 Agent 类型（令牌交换时到 Agent 服务），实例和层级要靠各家客户端的请求头。
+- **Agent**：DefenseClaw 更细，也更可靠：Agent 类型、稳定的实例 ID、子 Agent 层级和工具的实际执行都来自终端上的观察，AO 的 trace 树和 Agent graph 都能呈现（已实测）。网关的凭据最多到 Agent 类型（令牌交换时到 Agent 服务）。桥接可以照着 DefenseClaw 的结构合成 Agent、工具和子 Agent 的 span，让 AO 画出类似的 trace 树和 Agent graph，但有三点限制：工具节点来自模型提出的调用和回传的结果，不是观察到的执行；子 Agent 节点只对在请求头中带父子关系的客户端可行；整体未经验证。
 - **内容**：网关有每一步模型调用的完整上下文和 token；DefenseClaw 有工具的实际执行和本机的护栏决定。两者互补。
 - **两者都有时**：
   - 以 DefenseClaw 的 trace 作为“谁在哪台终端上做了什么”的主记录。
