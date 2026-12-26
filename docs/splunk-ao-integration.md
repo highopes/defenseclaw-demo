@@ -126,7 +126,7 @@ AO 本身不接触终端，可观测和 Agent Control 都要经过终端上的 D
 | 命令行编码 Agent | Claude Code、**Codex（本次样本）**、GitHub Copilot CLI、Devin CLI、kiro-cli、Hermes；OpenCode、Amp（插件） | 三平台（Amp 在 macOS 为 Preview） | ✅ chat 与 tool span；token 多数没有（[2.6](#26-token-与成本统计)） | ✅ 都能拦工具调用；提示词见下一张表 | ✅ | **低**：`defenseclaw setup <connector>`，再按本文配置 Galileo 目标和桥接。组织级成本可另用 AO Tokenomics |
 | IDE 与桌面 Agent | Cursor（Desktop 2.4–4.0 与 Agent CLI）、Kiro IDE、Antigravity、**Claude Desktop 的 Cowork 模式**（经 Claude Code hook，Linux 为 Preview）、VS Code 中的 GitHub Copilot Agent（只在企业托管版，经机器策略）、Zed / JetBrains 中的 ACP Agent（ACP guard：Zed + Kiro 在 macOS 为 Supported，其余为 Preview） | 三平台 | ✅ | ✅ | ✅ | **低到中**：方法同上。VS Code 中的 Copilot 需要企业托管版；ACP 要把编辑器中的 Agent 入口换成 DefenseClaw 的入口 |
 | 走模型代理的个人 Agent | OpenClaw（可由聊天软件驱动的个人 Agent）、ZeptoClaw | OpenClaw 在 Linux、macOS 上走模型代理，在 Windows 上走 hook（要求 2026.8.35 及以上）；ZeptoClaw 只有 Linux、macOS | ✅ 模型请求经过 gateway，span 可带 token（推断） | ✅ 请求、响应、工具调用都能拦 | ✅ ⚠️ 源码显示代理通道也会调用 AI Defense 检测，未验证 | **中**：代理类与 hook 类 Agent 不能共用一个 gateway。本机的 OpenClaw 2026.4.24 低于原生插件所需的 2026.8.35，只能走代理（[install.md](install.md)） |
-| 自研 Agent、企业内部 Agent 平台 | 用 Python、LangChain、Agents SDK 等写的 Agent；多用户 Agent 网关 | 三平台（托管版 Windows 不提供该接口） | ✅ ⚠️ 经 `agent-gateway` 接口上报 `user_prompt`、`pre_tool`、`post_tool` 等事件；事件中没有“模型回答”，chat span 可能不完整（推断） | ✅ 由调用方执行 DefenseClaw 的答复 | ✅ | **中**：要改代码。**更推荐**直接用 Splunk AO SDK / OpenTelemetry 写 trace，用 Agent Control SDK 做控制（参考 Golden Demo），观测更完整；需要端侧护栏时再叠加 DefenseClaw。也可用 Cisco AI Defense 的运行时防护 |
+| 自研 Agent、企业内部 Agent 平台 | 用 Python、LangChain、Agents SDK 等写的 Agent；多用户 Agent 网关 | 三平台（托管版 Windows 不提供该接口） | ✅ ⚠️ 经 `agent-gateway` 接口上报 `user_prompt`、`pre_tool`、`post_tool` 等事件；事件中没有“模型回答”，chat span 可能不完整（推断） | ✅ 由调用方执行 DefenseClaw 的答复 | ✅ | **中**：要改代码。**更推荐**直接用 Splunk AO SDK / OpenTelemetry 写 trace，用 Agent Control SDK 做控制（参考 Golden Demo），观测更完整；需要端侧护栏时再叠加 DefenseClaw（插桩位置见 [2.9](#29-最佳实践ao-的插桩放在哪里)）。也可用 Cisco AI Defense 的运行时防护 |
 | 本地模型 | Ollama、LM Studio、vLLM、本地模型文件 | 三平台 | ❌ 只做资产发现（结果不进 AO） | ❌ | ❌ | 经已支持的 Agent 调用时，随该 Agent 一起覆盖；直接调用本地模型的自研应用按上一行处理。DefenseClaw 的 AI 发现能列出模型和服务（可经 Splunk HEC 送进 Splunk）。本机回环流量网络类产品看不到 |
 | AI 聊天桌面客户端 | ChatGPT、Claude（普通对话）、Microsoft Copilot、Gemini、豆包、Kimi、元宝、DeepSeek 等 | — | ❌ | ❌ | ❌ | **本方案做不到**，DefenseClaw 只能发现进程，以及它连了哪家 AI 服务（运行时平面 B，只有元数据）。**思科方案**：① **Cisco Secure Access 的 AI Access**（SSE）识别并控制对生成式 AI 应用的访问，用 AI 护栏和 DLP 检查提示词、回答和上传的文件（流量要经 Secure Client、隧道或 PAC 引到 Secure Access 并解密）；② **Cisco Umbrella** 的 Generative AI 内容分类和应用清单，在 DNS / Web 层允许或阻止；③ **Cisco Secure Web Appliance**：AsyncOS 16.0 起，ADC（Application Discovery and Control）引擎能识别 1,200 多个生成式 AI 应用（ChatGPT、Claude、GitHub Copilot 等），可监控、允许或阻止；内容检查要开 HTTPS 解密并经 ICAP 外接 DLP，发布说明中没有提示词注入这类 AI 护栏（这类能力在 Secure Access 的 AI Access 中）。部分客户端可能因证书固定而无法解密，要按应用验证 |
 | 网页版 AI | chatgpt.com、claude.ai、gemini.google.com、copilot.microsoft.com、各类国产 AI 网页、企业内部 AI 网页 | — | ❌ | ❌ | ❌ | **本方案做不到**。**思科方案**：同上一行的 Secure Access AI Access、Umbrella、SWA ADC；另有 **Cisco Secure Browser Extension**（Secure Access，2026-11 GA），在 Chrome、Edge、Brave 中执行浏览器动作保护和实时 DLP。企业自建的 AI 网页应用，在后端接入 AO SDK 和 Agent Control |
@@ -256,7 +256,7 @@ Agent 身份上，DefenseClaw 有 connector 名（如 `codex`）和稳定的 `de
 
 ### 2.8 最佳实践：本地部署组件的整体分工
 
-本节回答：下面四类组件都部署在本地时，AI 护栏怎样分工，才能覆盖尽量全、整体延迟尽量低；这样分工之后，能覆盖多少 AI 安全需求。
+本节回答：下面四类组件都部署在本地时，AI 护栏怎样分工，才能覆盖尽量全、整体延迟尽量低；这样分工之后，能覆盖多少 AI 安全需求。自研 Agent 用 SDK 插桩时，观测和控制各放在哪里，见 [2.9](#29-最佳实践ao-的插桩放在哪里)。
 
 | 组件 | 说明 |
 | --- | --- |
@@ -421,6 +421,98 @@ flowchart LR
 3. 部署网关，先接入不受 DefenseClaw 保护的客户端，做全部检查，并把 trace 送进 AO。
 4. 再把受保护 Agent 的模型流量接入网关，按 Agent 补齐检查项，同时把 Luna 控制从方案 B 的消息步骤上移走。
 5. 最后启用回答检查和事后核对，并按 AO 中的分数分布调整阈值。
+
+### 2.9 最佳实践：AO 的插桩放在哪里
+
+本节针对这样的场景：已经准备部署 DefenseClaw 和 AI 网关；自研 Agent 可以用 SDK 插桩；同时也在用 Codex 这类第三方 Agent。问题是 AO 的插桩应该放在 DefenseClaw、AI 网关，还是两处都放。下面把观测（Observe）和控制（Control）分开说明。
+
+**结论：两处都放，但分工不同。**
+
+- **观测**：按 Agent 选定一个主插桩点。能改代码的自研 Agent 放在进程内（SDK）；第三方 Agent 放在 DefenseClaw；两者都用不了的客户端才放在网关。对前两类，网关只补充主插桩点拿不到的数据，比如 token。
+- **控制**：按检查项分配，放在信息最全、又能在动作发生前拦下的位置，同一项检查只同步执行一次。
+
+本节综合了 [2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)、[2.8](#28-最佳实践本地部署组件的整体分工) 和 [9.7](#97-最佳实践生成前引导同步拦截与异步审计)。AO SDK 和 Agent Control SDK 的部分依据官方文档和上游代码，未在本环境实测。
+
+#### 原则
+
+1. **每个 Agent 只有一个主 trace 来源**，放在最了解这个 Agent 的位置。同一段对话不要由两处各发一份 trace 到同一个日志流，否则会重复摄入、重复评估，AO 中也会出现两份会话。
+2. **其他层只补主插桩点拿不到的数据**，发到单独的日志流，按 trace ID 或会话 ID 关联。
+3. **每项检查只在一个位置同步执行**，放在信息最全、又能在动作之前拦下的位置。
+4. **观测和控制的位置可以不同**。例如 Codex 的观测以 DefenseClaw 为主，提示词和工具结果的语义检查却放在网关（[2.8](#28-最佳实践本地部署组件的整体分工)）。
+
+#### 总览
+
+| Agent 类型 | 观测：主插桩点 | 观测：补充 | 控制 |
+| --- | --- | --- | --- |
+| 自研 Agent（能改代码） | Agent 进程内：AO SDK 或 OpenTelemetry 插桩 | 网关不往 AO 发 trace，只在自己的日志中记录 trace ID，送进 Splunk | Agent 进程内：Agent Control SDK；网关只做平台底线 |
+| DefenseClaw 支持的第三方 Agent（Codex、Claude Code 等） | DefenseClaw 的 Galileo 目标 | 网关把这部分流量的 trace 发到单独的、不启用评估器的日志流，补上 token 和每一步模型调用 | 方案 A，加上方案 B 的工具步骤；语义检查放在网关，按 Agent 补位 |
+| DefenseClaw 不支持、能指定 base URL 的客户端（IDE 插件、聊天客户端） | 网关桥接 | — | 网关上的全部检查 |
+| 网页版与桌面 AI 应用 | 不进 AO，SWA 的日志送进 Splunk | — | SWA 的准入与 DLP |
+
+#### 观测
+
+**自研 Agent：插桩放在 Agent 进程内。**
+
+- 用 AO SDK 或 OpenTelemetry / OpenInference 插桩，Agent、模型、工具、检索都在同一条 trace 中：工具是实际执行的，token 来自模型服务的返回，检索到的内容也在其中。这种完整度是 DefenseClaw 和网关都给不了的（[2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)）。
+- 用户身份直接从应用的认证上下文写进 trace，例如 Keycloak 令牌中的用户和组。分辨率既不受凭据发放方式影响，也不受共用操作系统账号影响。
+- 模型请求经过网关时，SDK 在请求头中带上 W3C `traceparent`。网关不往 AO 发这部分 trace，否则同一次模型调用会在 AO 中出现两份。网关只在自己的日志中记录 trace ID，送进 Splunk，用来对照网关上的限流、拦截和路由。
+- 网关转发给外部模型服务之前，应删掉 `traceparent`，避免把内部的关联信息带给第三方。DefenseClaw 的模型代理也是这样做的。
+- 自研 Agent 跑在装了 DefenseClaw 的终端上，并接入了 DefenseClaw 的 `agent-gateway` 接口时（见下文“控制”），DefenseClaw 这边的 span 不完整（[2.5](#25-能覆盖哪些终端-ai-应用)），应在 Galileo 目标的 `routes` 中把它排除，只保留 SDK 的 trace。用 `routes` 时，`event_names` 必须写全 AO 能索引的六类 span，见 [6.6](#66-补上-ca-与私网许可) 的提醒。
+
+**DefenseClaw 支持的第三方 Agent：以 DefenseClaw 为主，网关补充。**
+
+- 这类 Agent 改不了代码。能拿到 Agent 结构、子 Agent、实际执行的工具和本机用户的，只有 DefenseClaw（[2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)）。
+- 网关补上 DefenseClaw 拿不到的 token、成本和每一步模型调用，发到单独的日志流，并在这个日志流上关闭评估器，避免同一段对话被评估两次。两边按会话 ID 关联，例如 Codex 的 `session-id` 对应 AO 中的 `gen_ai.conversation.id`（未验证）。
+- 只需要看组织级的成本和采用率时，可以不发补充 trace，改用 AO Tokenomics（[2.6](#26-token-与成本统计)，本环境未开通）。
+
+**其他客户端：只能放在网关。** 由网关桥接合成会话、模型调用和配对出的工具 span；能做到什么、做不到什么，见 [2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)。
+
+**日志流的划分**：
+
+| 日志流 | 来源 | 评估器 |
+| --- | --- | --- |
+| 每个自研应用一个，或按团队划分 | AO SDK | 按应用需要启用安全类和质量类评估器 |
+| 终端 Agent | DefenseClaw | Luna 安全类指标；需要时加会话级评估器 |
+| 网关：其他客户端 | 网关桥接 | Luna 安全类指标 |
+| 网关：用量补充 | 网关桥接，只含 DefenseClaw 已覆盖的流量 | 不启用 |
+
+#### 控制
+
+**自研 Agent：控制放在 Agent 进程内，网关只做平台底线。**
+
+- 用 Agent Control SDK 在 Agent 自己的步骤上评估，例如用 `@control()` 包住模型调用和工具调用。它能看到结构化的工具参数、检索到的上下文和 Agent 的状态，命中时可以拒绝，也可以引导（steer）。这些网关都看不到，也做不到。
+- 控制结果以 AO 原生的控制 span 出现在该 Agent 的 trace 中，Controls 视图也能查到（Galileo 官方文档，本环境未验证）。开源 DefenseClaw 做不到这一点（[2.3](#23-不进入-ao-的内容)）。
+- 网关对这类流量不再做语义检查，以免延迟叠加，只负责凭据、模型准入、配额和限流。组织要求统一的出口底线时，可以在网关上加少量 regex、list 控制，例如拦下发往外部模型服务的密钥。应用团队的控制不可信或尚未接入时，可以按凭据为该应用打开网关上的全部检查（凭据的区分见 [2.8](#28-最佳实践本地部署组件的整体分工)）。
+- 自研 Agent 会在终端或服务器上执行 shell、读写文件时，危险动作的确定性判断可以接入 DefenseClaw 的 `agent-gateway` 接口，使用方案 A 的本地规则（shell 语法树、敏感路径等），由调用方执行 DefenseClaw 的答复（[2.5](#25-能覆盖哪些终端-ai-应用)）。Agent Control 的 regex、list 控制只看原始文本，判断不了命令的实际效果（[9.7](#97-最佳实践生成前引导同步拦截与异步审计)）。
+
+**第三方 Agent：本地规则在 DefenseClaw，语义检查在网关。** 分工见 [2.8](#28-最佳实践本地部署组件的整体分工)：方案 A 负责本机动作；方案 B 只保留工具步骤；提示词、工具结果和回答的语义检查放在网关，按 Agent 补位。模型流量不经过网关的（例如用订阅账号直连厂商），语义检查仍由方案 B 承担（[9.7](#97-最佳实践生成前引导同步拦截与异步审计)）。
+
+**其他客户端：网关上的全部检查。** 网页版与桌面 AI 应用只有 SWA 的准入与 DLP。
+
+**各控制点的耗时**（每次评估都串行叠加在对应的调用上）：
+
+| 控制点 | 耗时 | 依据 |
+| --- | --- | --- |
+| 方案 A（本地规则） | 提示词约 8 ms；Bash 约 168 ms，大部分是 shell 分析的固定开销 | [9.4](#94-端到端验证) 实测 |
+| 方案 B（经桥接调用 AO） | regex 约 15 ms，Luna 62–161 ms | [9.4](#94-端到端验证) 实测 |
+| Agent Control SDK（进程内调用 AO） | 上游基准：1–50 个控制时，p50 约 35–63 ms。上游 README 还提到 SDK 有本地执行的控制，可以省去网络往返 | 上游 README，未在本环境实测 |
+| 网关（调用 AO） | 推断与方案 B 相近 | 未实测 |
+
+**控制结果在 AO 中的呈现**（✅、❌、⚠️ 的含义同 [2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)）：
+
+| 控制点 | AO 中能看到什么 |
+| --- | --- |
+| Agent Control SDK | ✅ ⚠️ AO 原生的控制 span，与该 Agent 的 trace 在一起，Controls 视图可查（官方文档，本环境未验证） |
+| DefenseClaw 方案 A、B | ✅ DefenseClaw span 上的 `defenseclaw.guardrail.*` 元数据（[8.3](#83-在-ao-中筛选被拦截的调用)，实测）；没有原生的控制 span（[2.3](#23-不进入-ao-的内容)） |
+| 网关 | ✅ ⚠️ 桥接写入的元数据，在网关的日志流中。DefenseClaw 托管版生成原生控制 span 的源码（`managed_ao_traces.go`）是公开的，照它合成控制 span 理论上可行，未验证 |
+
+#### 不建议的做法
+
+- **自研 Agent 只在网关插桩**：丢掉 Agent 结构、工具执行和检索，用户身份也只能靠凭据。
+- **第三方 Agent 只在网关插桩**：丢掉实际执行的工具、子 Agent 层级和本机用户。
+- **同一段对话由两处各发一份 trace 到同一个日志流**：重复摄入、重复评估。
+- **自研 Agent 已在进程内做了语义控制，网关再用 Luna 检查一遍**：延迟叠加，两处的结论还可能不一致。
+- **网关把 `traceparent` 原样转发给外部模型服务**：把内部的关联信息带给了第三方。
 
 ## 3. 架构
 
