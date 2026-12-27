@@ -218,7 +218,7 @@ AO 本身不接触终端，可观测和 Agent Control 都要经过终端上的 D
 
 ### 2.7 可观测：DefenseClaw 与 AI 网关接入 AO 的区别
 
-除了 DefenseClaw，自建的 AI 网关（如 Higress、LiteLLM、CLIProxyAPI）也能把经过它的模型调用写成 trace 送进 AO。两者所处的位置不同，送进 AO 的内容和身份分辨率也不同。DefenseClaw 一侧依据前文实测（Codex 样本）和 1.0.14 的官方文档与源码；网关一侧依据各产品文档，未在本环境实测。两者在护栏上如何分工，见 [2.8](#28-最佳实践本地部署组件的整体分工)。
+除了 DefenseClaw，自建的 AI 网关（如 Higress、LiteLLM、CLIProxyAPI）也能把经过它的模型调用写成 trace 送进 AO。两者所处的位置不同，送进 AO 的内容和身份分辨率也不同。DefenseClaw 一侧依据前文实测（Codex 样本）和 1.0.14 的官方文档与源码；网关一侧原先依据各产品文档；2026-12-27 已用 CLIProxyAPI 加自研插件实现并实测，见 [cpa-sao](https://github.com/highopes/cpa-sao)，表中据此更新了标注“已实测”的几项，客户端是 CodeBuddy 和一个 LangGraph 应用，不是 Codex。两者在护栏上如何分工，见 [2.8](#28-最佳实践本地部署组件的整体分工)。
 
 下表中，✅ 表示理论上能做到，❌ 表示做不到；⚠️ 表示有需要注意的前提，或未经实测。
 
@@ -235,16 +235,16 @@ AO 本身不接触终端，可观测和 Agent Control 都要经过终端上的 D
 | --- | --- | --- |
 | 接入方式 | ✅ Galileo OTLP 目标，配置即可（第 [6](#6-splunk-sec-侧手动步骤trace-采集) 节） | ✅ ⚠️ 要开发桥接（网关插件），按 AO 能索引的格式生成 trace |
 | 覆盖的客户端 | DefenseClaw 支持且已安装的 Agent（[2.5](#25-能覆盖哪些终端-ai-应用)） | 所有把 base URL 指向网关的客户端，包括 DefenseClaw 不支持的 IDE 插件、聊天客户端和自研应用 |
-| span 种类：agent、llm、tool | ✅（[7.1](#71-span-家族)） | ✅ ⚠️ 原生只有模型调用（llm）。桥接可以为每次调用合成 agent span；把回答中的工具调用与下一次请求中带同一 `tool_call_id` 的结果配对，合成 tool span。tool span 来自模型提出的调用和回传给模型的结果，不是观察到的实际执行 |
+| span 种类：agent、llm、tool | ✅（[7.1](#71-span-家族)） | ✅ ⚠️ 原生只有模型调用（llm）。桥接可以为每次调用合成 agent span；把回答中的工具调用与下一次请求中带同一 `tool_call_id` 的结果配对，合成 tool span。tool span 来自模型提出的调用和回传给模型的结果，不是观察到的实际执行。已实测 |
 | 每一步模型调用的完整输入输出 | ❌ hook 类 Agent 每轮只有一个 chat span，只含本轮提示词和最终回答 | ✅ 每次调用都有：系统提示词、历史、工具结果和完整回答 |
 | 工具的实际执行：是否执行、实际耗时、本机是否拦截 | ✅ | ❌ 网关观察不到执行本身，只能从回传给模型的结果推断；耗时只是两次模型请求之间的间隔 |
 | 护栏决定 | ✅ DefenseClaw 的决定写在 span 的元数据上（[8.3](#83-在-ao-中筛选被拦截的调用)） | ✅ ⚠️ 只有网关自己的决定，要由桥接写入；在 AO 中同样以元数据显示和筛选 |
-| 会话（Sessions 视图） | ✅ `gen_ai.conversation.id` 就是 Agent 自己的 session id | ✅ ⚠️ 要由桥接从客户端的请求头中提取会话 ID，写成 `gen_ai.conversation.id`。Codex 上游代码会带 `session-id`、`thread-id`，其他客户端各不相同；提取不到时，每次调用在 AO 中都是一条孤立的 trace |
-| trace 树：Agent 之下的模型与工具 | ✅ 每次模型调用或工具调用各成一条 trace，以 `invoke_agent` 为根 | ✅ ⚠️ 桥接照着 DefenseClaw 的结构，为每次调用合成以 `invoke_agent` 为根的 trace，下挂模型调用和配对出的工具。未验证 |
-| Agent graph：Agent、子 Agent、工具节点 | ✅ ⚠️ Agent、子 Agent 和工具各成节点（[7.2](#72-属性)）；父子 Agent 之间是否有连线，本环境未核对 | ✅ ⚠️ 工具节点同上。子 Agent 节点只对在请求头中带父子关系的客户端可行，如 Codex 的 `x-openai-subagent`、`x-codex-parent-thread-id`（0.153.4 是否发送，未验证）；其他客户端拿不到这部分数据。未验证 |
+| 会话（Sessions 视图） | ✅ `gen_ai.conversation.id` 就是 Agent 自己的 session id | ✅ ⚠️ 要由桥接从客户端的请求头中提取会话 ID，写成 `gen_ai.conversation.id`。Codex 上游代码会带 `session-id`、`thread-id`，其他客户端各不相同。提取不到时，可以用历史消息中的 `tool_call_id` 把同一轮的调用连起来，已实测 |
+| trace 树：Agent 之下的模型与工具 | ✅ 每次模型调用或工具调用各成一条 trace，以 `invoke_agent` 为根 | ✅ ⚠️ 桥接照着 DefenseClaw 的结构，为每次调用合成以 `invoke_agent` 为根的 trace，下挂模型调用和配对出的工具。已实测，并能做到用户的一轮是一条 trace |
+| Agent graph：Agent、子 Agent、工具节点 | ✅ ⚠️ Agent、子 Agent 和工具各成节点（[7.2](#72-属性)）；父子 Agent 之间是否有连线，本环境未核对 | ✅ ⚠️ 工具节点同上。子 Agent 节点只对在请求头中带父子关系的客户端可行，如 Codex 的 `x-openai-subagent`、`x-codex-parent-thread-id`（0.153.4 是否发送，未验证）。CodeBuddy 和 LangGraph supervisor 的父子 Agent 已实测能画出 |
 | token 与成本 | ❌ hook 类 Agent 没有（[2.6](#26-token-与成本统计)） | ✅ 每次调用的 token，AO 可据此计算成本 |
 | 模型名与 provider | ✅ | ✅ |
-| 每次调用的延迟、错误码、重试 | ❌ ⚠️ hook 拿不到（推断） | ✅ ⚠️ 延迟就是 span 的耗时；错误码和重试要写成元数据，因为 AO 不读 OTLP 的状态码（[7.2](#72-属性)） |
+| 每次调用的延迟、错误码、重试 | ❌ ⚠️ hook 拿不到（推断） | ✅ ⚠️ 延迟就是 span 的耗时；错误用 OTLP 的 status 即可显示（2026-12-27 实测，AO 1.1.589），HTTP 状态码写在 `splunk_ao.status_code` |
 | Luna 等评估器能看到的内容 | trace 的 input 是本轮提示词；工具单独形成的 trace 没有 input（[7.4](#74-luna-指标)） | ✅ ⚠️ 每次模型调用的完整输入，工具结果中的注入也在其中（推断，取决于桥接怎样组织 trace） |
 | 终端 | ✅ ⚠️ trace 由终端上的 DefenseClaw 发出；span 中带哪些主机属性，未核对 | ✅ ⚠️ 只有来源 IP，以元数据显示；经过 NAT 或 VPN 时不准 |
 
@@ -410,10 +410,10 @@ flowchart LR
 #### 网关实现要点
 
 - **Higress**：插件可以按路由、域名、服务分别配置（`matchRules`），Key 认证在路由级用 `allow` 限定可访问的调用方。为两组凭据各建一条路由，分别配置 Agent Control 插件。官方的 `ai-security-guard` 插件后端是阿里云内容安全，默认只检查 `messages` 中的最后一条；要调用 AO Agent Control，需要自己写 Wasm 插件，逻辑可以参照本仓库的桥接。Codex 使用 Responses API（`input` 数组），自写插件要按这种格式解析，并取出本次请求中新增的全部工具输出。
-- **CLIProxyAPI**：插件机制提供请求拦截（选择凭证前后各一次）和响应、流式 chunk 拦截，能读到请求头和请求体。文档没有说明插件能否直接拒绝请求、能否拿到客户端用的是哪个凭据，要看源码确认。它主要用于把订阅账号转成 API，企业使用前要先确认各厂商的服务条款。
+- **CLIProxyAPI**：插件机制提供请求拦截（选择凭证前后各一次）和响应、流式 chunk 拦截，能读到请求头和请求体。2026-12-27 实测：插件可以直接拒绝请求，并返回一个格式正确的回答；能拿到客户端 Key 的不可逆标识，用来识别应用。实现和限制见 [cpa-sao](https://github.com/highopes/cpa-sao)。它主要用于把订阅账号转成 API，企业使用前要先确认各厂商的服务条款。
 - **AO 中的配置**：网关使用单独的 Agent 名和日志流，Controls 要分别绑定到终端和网关两个日志流。同一个控制能否同时绑定两个日志流，**未验证**。
 - **trace 去重**：受保护流量的 trace 只由 DefenseClaw 送进 AO，网关只发送非受保护流量的 trace。想用网关的 token 数据补上 [2.6](#26-token-与成本统计) 的缺口时，把受保护流量的 trace 发到另一个不启用评估器的日志流，避免同一段对话被评估两次。两者的 trace 各有什么，见 [2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)。
-- **网关拦截时的表现**：网关拦下模型请求后，各 Agent 是报错、重试还是结束本轮，需要逐个实测。
+- **网关拦截时的表现**：网关拦下模型请求后，各 Agent 是报错、重试还是结束本轮，需要逐个实测。CodeBuddy CLI 2.192.0 已实测：把回答换成拦截说明（HTTP 200）时，它显示说明并结束本轮，会话可以继续。
 
 #### 能否覆盖 AI 安全的一般需求
 
@@ -1416,7 +1416,7 @@ defenseclaw keys remove CISCO_AI_DEFENSE_API_KEY
 defenseclaw-gateway restart
 ```
 
-AO 控制台：在日志流的 **Controls** 页签关闭或移除两个克隆控制；吊销 `defenseclaw-ac-bridge` Key。
+AO 控制台：在日志流的 **Controls** 页签关闭或移除两个克隆控制；吊销 `defenseclaw-ac-bridge` Key。**这个 Key 自 2026-12-27 起与 [cpa-sao](https://github.com/highopes/cpa-sao) 共用**，吊销或轮换前先给 CPA 换新的 Key（`cpa.conf` 中的 `CPA_AO_API_KEY`），否则网关的观测和控制会失效。
 
 **Trace 采集**：
 
