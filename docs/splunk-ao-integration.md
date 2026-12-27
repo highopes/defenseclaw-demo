@@ -53,9 +53,40 @@ DefenseClaw 是装在每台终端上的守护进程。它在 Agent 动作发生�
 
 ### 1.3 分工
 
-- **DefenseClaw 是终端上的传感器和执行点**：在动作发生前拿到内容，结合本机上下文判断，真正执行拦截。它也是 AO 拿到终端 Agent 内容的唯一途径。
+- **DefenseClaw 是终端上的传感器和执行点**：在动作发生前拿到内容，结合本机上下文判断，真正执行拦截。对改不了代码的第三方 Agent，AO 只有通过它才能看到本机上实际执行的动作。
 - **Splunk AO 是集中的观测、评估和策略平台**：保存全量会话，评估质量，发现未知问题，集中定义控制。
 - 两者合起来：DefenseClaw 负责采集和执行，AO 负责分析和决策。
+
+### 1.4 只把 AI 网关接入 AO 为什么不够
+
+AI 网关也可以接入 AO（要开发桥接，见 [2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)），而且不用在终端上安装软件。但网关只守着网络上的流量，Agent 的动作大多发生在终端本机，不经过网关。只接网关，AO 看到的是“模型说了什么”，看不到“Agent 做了什么”，也拦不住。所以还要从 Agent 侧接入：第三方 Agent 用 DefenseClaw，自研 Agent 用 SDK 插桩。
+
+下表对比三者能治理（观测和控制）的对象。🟢 表示能治理，🟡 表示只能治理一部分，🔴 表示治理不了，— 表示不适用；⚠️ 表示有前提，或未经实测。“第三方”指 Codex 这类由 DefenseClaw 接入的 Agent，“自研”指用 AO SDK 和 Agent Control SDK 插桩的 Agent；没有分开写的，指 DefenseClaw 的能力。
+
+| 治理对象 | CPA（CLIProxyAPI） | Higress | Agent 侧安全与插桩 | Agent 侧的依据与限制 |
+| --- | --- | --- | --- | --- |
+| LLM 流量（LLM Traffic） | 🟢 | 🟢 | 自研 🟢 ⚠️<br>第三方 🟡 | 自研：SDK 记录每次模型调用。第三方：hook 类 Agent 只有本轮提示词和最终回答，没有中间每一步的模型调用和 token；OpenClaw、ZeptoClaw 走模型代理，不受此限 |
+| 订阅账号（Subscription Accounts） | 🟢 | 🟡 | — | 账号池和额度由网关管理。Higress 支持 Claude Code 的 OAuth 令牌（`claudeCodeMode`），未见对 ChatGPT 订阅账号的支持 |
+| 远程 MCP（Remote MCP Traffic） | 🔴 | 🟢 | 🟢 ⚠️ | hook 在调用前检查工具名和参数，调用后检查结果；准入可以禁用服务器。本环境只实测过本地 MCP |
+| 业务 API（Business API Traffic） | 🔴 | 🟢 | 自研 🟢 ⚠️<br>第三方 🟡 | 自研：SDK 记录每次调用的参数和结果，可用 Agent Control 拦截。第三方：只看到命令文本或 MCP 参数，看不到脚本运行后发出的请求。非 Agent 发起的流量，以及认证和限流，仍归 API 网关 |
+| Agent 间通信（A2A Traffic） | 🔴 | 🟡 | 自研 🟢 ⚠️<br>第三方 🔴 | 自研：Galileo 的 [`galileo-a2a`](https://docs.galileo.ai/sdk-api/third-party-integrations/a2a) 插桩库把跨 Agent 的调用串成一条 trace，只支持用 `a2a-sdk` 写的 Agent。DefenseClaw 1.0.14 中未见 A2A 支持。Higress 只有 JSON-RPC 层的策略 |
+| 本地 MCP（Local MCP） | 🔴 | 🔴 | 🟢 | 同远程 MCP，AO 中已实测到 `mcp__weather_safe__get_weather`。准入管的是调用，不阻止服务器进程启动 |
+| 本机工具执行（Local Tool Execution） | 🔴 | 🔴 | 🟢 | 执行前拦截，已实测（[8.2](#82-手动步骤)） |
+| 技能执行（Skills Execution） | 🔴 | 🔴 | 🟢 ⚠️ | 安装时扫描和准入；使用被禁用的技能时拒绝；技能触发的每次工具调用照常检查。Codex 加载技能没有专门的 hook，只在点名使用（`$name`）或工具读取技能目录时拒绝；Agent 自带的技能不扫描、不拦截 |
+| 文件与进程（File / Process Access） | 🔴 | 🔴 | 🟢 ⚠️ | 要加 DefenseClaw 的 OpenShell 沙箱，由它限制 Agent 及其子进程能访问的文件。只靠 hook 是 🟡：看得到命令和写文件的调用，看不到脚本运行后的行为。沙箱不支持 Windows、Intel Mac 和 root 用户，本环境以 root 运行，未启用 |
+| 执行上下文（Agent Execution Context） | 🔴 | 🔴 | 🟢 | 会话、本机用户、Agent 身份和子 Agent 层级都进入 AO（[7.2](#72-属性)）；工作目录等本机信息用于方案 A 的判断 |
+| 端到端 trace（End-to-End Agent Trace） | 🔴 | 🔴 | 自研 🟢 ⚠️<br>第三方 🟡 | 自研：Agent、模型、工具、检索在同一条 trace 中。第三方：每次模型或工具调用各成一条 trace，按会话聚合，缺 token 和中间的模型调用。网关最多从模型流量推断出类似的 trace 树（[2.7](#27-可观测defenseclaw-与-ai-网关接入-ao-的区别)），看不到实际执行，不算端到端 |
+
+> DefenseClaw 部分依据 1.0.14 的源码和官方文档，CPA 和 Higress 部分依据各自的文档和源码，后两者未在本环境实测。
+
+**只接网关会缺什么：**
+
+- **看不到本机动作**：shell、文件读写、本地 MCP 都在终端上执行。网关只看到模型提出的工具调用和回传的结果，不能确认是否真的执行。
+- **拦不准**：网关可以拦下回答中的工具调用，但只能按文本判断，不知道命令实际会做什么。同样只看文本的 AO regex 控制，实测把 `echo rm -rf …` 误判为危险命令，又漏掉了用 `r''m` 拼接的写法（[9.7](#97-最佳实践生成前引导同步拦截与异步审计)）。
+- **会被绕过**：没有把地址指向网关的 Agent，网关完全看不到。本环境的 Codex 就是用 ChatGPT 登录、直连厂商，AO 中它的全部会话都来自 DefenseClaw。
+- **分不清是谁**：网关靠凭据识别用户，靠各家客户端自带的请求头识别会话和子 Agent；DefenseClaw 直接从终端取得本机用户、Agent 身份和层级。
+
+反过来，只接 Agent 侧也不够：第三方 Agent 的 token、每一步模型调用的完整上下文、对模型回答的拦截，以及 DefenseClaw 不支持的客户端，都要靠网关补上。因此**两处都要接入，各管一段**：护栏的分工见 [2.8](#28-最佳实践本地部署组件的整体分工)，插桩的位置见 [2.9](#29-最佳实践ao-的插桩放在哪里)。
 
 ## 2. 集成后能实现的能力
 
